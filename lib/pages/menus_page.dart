@@ -1,0 +1,933 @@
+import 'package:flutter/material.dart';
+import '../models/pos_models.dart';
+import '../state/pos_controller.dart';
+import '../theme/pos_theme.dart';
+import '../widgets/dish_image_picker_stub.dart'
+    if (dart.library.js_interop) '../widgets/dish_image_picker_web.dart';
+import '../widgets/pos_widgets.dart';
+
+/// Live Menu Manager synced directly to Supabase `public.menu_items`,
+/// featuring the 2-column `Edit Dish` / `Add New Dish` modal matching Mockup 1
+/// with live photo preview, Browse Files upload to Supabase Storage, character
+/// counter, pill toggles, and segmented Spice Level bar.
+class PosMenusPage extends StatefulWidget {
+  const PosMenusPage({
+    super.key,
+    required this.controller,
+    required this.searchQuery,
+  });
+
+  final PosController controller;
+  final String searchQuery;
+
+  @override
+  State<PosMenusPage> createState() => _PosMenusPageState();
+}
+
+class _PosMenusPageState extends State<PosMenusPage> {
+  String _categoryFilter = 'All';
+
+  static const List<String> _defaultCategories = <String>[
+    'Burger',
+    'Sandwich',
+    'Pizza',
+    'Shawarma',
+    'Veg Fried Snacks',
+    'Indo-Chinese',
+    'Fried Chicken',
+    'Waffles',
+    'Mocktails',
+    'Falooda',
+    'Plain Scoops',
+    'Milkshakes',
+    'Thickshakes',
+    'Japanese',
+    'Thai',
+    'Beverages',
+  ];
+
+  Future<void> _openDishEditor({PosMenuItem? existing}) async {
+    final savedName = await showDialog<String>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      builder: (_) => _DishEditorDialog(
+        controller: widget.controller,
+        defaultCategories: _defaultCategories,
+        existing: existing,
+      ),
+    );
+    if (savedName != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Saved "$savedName" — now live on Web Storefront!'),
+          backgroundColor: PosColors.emerald,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Future<void> _confirmDelete(PosMenuItem item) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: PosColors.surface,
+        title: Text('Remove Dish?', style: PosText.display(20, color: PosColors.emerald)),
+        content: Text('Delete "${item.name}" from both POS and the Web Storefront?', style: PosText.body(13.5)),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: PosColors.dangerText),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await widget.controller.deleteMenuItem(item.id);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final all = widget.controller.menuItems;
+    final cats = <String>['All', ...{for (final m in all) m.category}];
+    if (!cats.contains(_categoryFilter)) _categoryFilter = 'All';
+
+    final q = widget.searchQuery.trim().toLowerCase();
+    final filtered = all.where((m) {
+      final catOk = _categoryFilter == 'All' || m.category == _categoryFilter;
+      final qOk = q.isEmpty || m.name.toLowerCase().contains(q) || m.category.toLowerCase().contains(q);
+      return catOk && qOk;
+    }).toList();
+
+    final availableCount = all.where((m) => m.isAvailable).length;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          PosCard(
+            color: PosColors.sidebarDeep,
+            borderColor: PosColors.gold.withValues(alpha: 0.45),
+            child: Wrap(
+              spacing: 16,
+              runSpacing: 12,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.sync_rounded, color: PosColors.goldLight, size: 22),
+                    const SizedBox(width: 12),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Live Web Storefront Sync Active', style: PosText.display(18, color: Colors.white)),
+                        Text(
+                          '$availableCount of ${all.length} dishes published live to Sri Tabemashou Web Page.',
+                          style: PosText.body(12, color: const Color(0xFFCBD5C0)),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: PosColors.gold,
+                    foregroundColor: PosColors.sidebarDeep,
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: () => _openDishEditor(),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('Add New Dish', style: TextStyle(fontWeight: FontWeight.w700)),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: cats.map((cat) {
+              final active = _categoryFilter == cat;
+              return ChoiceChip(
+                label: Text(cat),
+                selected: active,
+                selectedColor: PosColors.emerald,
+                backgroundColor: PosColors.surface,
+                labelStyle: PosText.body(12.5, color: active ? Colors.white : PosColors.ink, weight: FontWeight.w600),
+                onSelected: (_) => setState(() => _categoryFilter = cat),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 16),
+          PosCard(
+            padding: const EdgeInsets.all(14),
+            child: filtered.isEmpty
+                ? Padding(
+                    padding: const EdgeInsets.all(36),
+                    child: Center(
+                      child: Text(
+                        'No dishes found. Tap "Add New Dish" to publish your first menu item live to the web page.',
+                        style: PosText.body(13.5, color: PosColors.muted),
+                      ),
+                    ),
+                  )
+                : SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: DataTable(
+                      headingRowHeight: 40,
+                      dataRowMinHeight: 62,
+                      dataRowMaxHeight: 70,
+                      columnSpacing: 22,
+                      columns: const [
+                        DataColumn(label: Text('DISH', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: PosColors.muted))),
+                        DataColumn(label: Text('CATEGORY', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: PosColors.muted))),
+                        DataColumn(label: Text('PRICE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: PosColors.muted))),
+                        DataColumn(label: Text('DIET', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: PosColors.muted))),
+                        DataColumn(label: Text('WEB STATUS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: PosColors.muted))),
+                        DataColumn(label: Text('ACTIONS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: PosColors.muted))),
+                      ],
+                      rows: filtered.map((m) {
+                        return DataRow(cells: [
+                          DataCell(Row(
+                            children: [
+                              PosDishThumb(url: m.imageUrl, width: 44, height: 44, radius: 10),
+                              const SizedBox(width: 12),
+                              SizedBox(
+                                width: 220,
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: PosText.body(13, color: PosColors.ink, weight: FontWeight.w600)),
+                                    Text(m.description, maxLines: 1, overflow: TextOverflow.ellipsis, style: PosText.body(11, color: PosColors.muted)),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          )),
+                          DataCell(PosStatusBadge(label: m.category)),
+                          DataCell(Text(m.formattedPrice, style: PosText.body(13.5, color: PosColors.emerald, weight: FontWeight.w700))),
+                          DataCell(Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: m.isVeg ? PosColors.successBg : PosColors.dangerBg,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              m.isVeg ? 'Veg' : 'Non-Veg',
+                              style: PosText.body(11, color: m.isVeg ? PosColors.successText : PosColors.dangerText, weight: FontWeight.w600),
+                            ),
+                          )),
+                          DataCell(Switch(
+                            value: m.isAvailable,
+                            activeTrackColor: PosColors.emerald,
+                            onChanged: (_) => widget.controller.toggleMenuAvailability(m),
+                          )),
+                          DataCell(Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: 'Edit dish',
+                                onPressed: () => _openDishEditor(existing: m),
+                                icon: const Icon(Icons.edit_outlined, size: 18, color: PosColors.emerald),
+                              ),
+                              IconButton(
+                                tooltip: 'Delete dish',
+                                onPressed: () => _confirmDelete(m),
+                                icon: const Icon(Icons.delete_outline_rounded, size: 18, color: PosColors.dangerText),
+                              ),
+                            ],
+                          )),
+                        ]);
+                      }).toList(),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+
+class _DishEditorDialog extends StatefulWidget {
+  const _DishEditorDialog({
+    required this.controller,
+    required this.defaultCategories,
+    this.existing,
+  });
+
+  final PosController controller;
+  final List<String> defaultCategories;
+  final PosMenuItem? existing;
+
+  @override
+  State<_DishEditorDialog> createState() => _DishEditorDialogState();
+}
+
+class _DishEditorDialogState extends State<_DishEditorDialog> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _priceCtrl;
+  late final TextEditingController _descCtrl;
+  late final TextEditingController _imageCtrl;
+  late final TextEditingController _badgeCtrl;
+  late final TextEditingController _servesCtrl;
+  late final List<String> _categories;
+
+  late String _category;
+  late bool _isVeg;
+  late bool _isAvailable;
+  late bool _isBestseller;
+  late int _spiceLevel;
+  bool _saving = false;
+  bool _uploading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.existing;
+    _nameCtrl = TextEditingController(text: existing?.name ?? '');
+    _priceCtrl = TextEditingController(
+      text: existing != null ? existing.price.toStringAsFixed(0) : '',
+    );
+    _descCtrl = TextEditingController(text: existing?.description ?? '');
+    _imageCtrl = TextEditingController(text: existing?.imageUrl ?? '');
+    _badgeCtrl = TextEditingController(text: existing?.badge ?? '');
+    _servesCtrl = TextEditingController(text: existing?.serves ?? 'Serves 1-2');
+
+    final cats = <String>{...widget.defaultCategories};
+    if (existing != null && existing.category.isNotEmpty) {
+      cats.add(existing.category);
+    }
+    _categories = cats.toList();
+    _category = (existing != null && existing.category.isNotEmpty)
+        ? existing.category
+        : 'Burger';
+    _isVeg = existing?.isVeg ?? false;
+    _isAvailable = existing?.isAvailable ?? true;
+    _isBestseller = existing?.isBestseller ?? false;
+    _spiceLevel = (existing?.spiceLevel ?? 1).clamp(1, 3);
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _priceCtrl.dispose();
+    _descCtrl.dispose();
+    _imageCtrl.dispose();
+    _badgeCtrl.dispose();
+    _servesCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleBrowseFile() async {
+    setState(() => _uploading = true);
+    try {
+      final picked = await pickDishImageFile();
+      if (picked == null) return;
+      final publicUrl = await widget.controller.uploadDishImage(
+        bytes: picked.bytes,
+        fileName: picked.fileName,
+        contentType: picked.contentType,
+      );
+      _imageCtrl.text = publicUrl;
+      if (mounted) {
+        setState(() {});
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Dish photo uploaded to Supabase Storage!'),
+            backgroundColor: PosColors.emerald,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString()),
+            backgroundColor: PosColors.dangerText,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
+  }
+
+  Future<void> _handleSave() async {
+    final name = _nameCtrl.text.trim();
+    final price = double.tryParse(_priceCtrl.text.trim());
+    if (name.length < 2 || price == null || price <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter a valid dish name and positive price in ₹.'),
+          backgroundColor: PosColors.dangerText,
+        ),
+      );
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      final existing = widget.existing;
+      final id = existing?.id ?? 'ITEM-${DateTime.now().millisecondsSinceEpoch}';
+      final item = PosMenuItem(
+        id: id,
+        name: name,
+        category: _category,
+        price: price,
+        description: _descCtrl.text.trim(),
+        imageUrl: _imageCtrl.text.trim(),
+        isVeg: _isVeg,
+        isAvailable: _isAvailable,
+        isBestseller: _isBestseller,
+        badge: _badgeCtrl.text.trim().toUpperCase(),
+        serves: _servesCtrl.text.trim(),
+        spiceLevel: _spiceLevel,
+        sortOrder: existing?.sortOrder ?? (widget.controller.menuItems.length + 1),
+      );
+      await widget.controller.saveMenuItem(item);
+      if (mounted) Navigator.of(context).pop(name);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString()), backgroundColor: PosColors.dangerText),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Widget _pillToggle({
+    required String label,
+    required Color bg,
+    required Color border,
+    required Color fg,
+    required Widget leading,
+    required VoidCallback onTap,
+  }) =>
+      InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              leading,
+              const SizedBox(width: 7),
+              Text(label, style: PosText.body(12.5, color: fg, weight: FontWeight.w600)),
+            ],
+          ),
+        ),
+      );
+
+  InputDecoration _modalInput(
+    String hint, {
+    IconData? prefixIcon,
+    String? prefixText,
+    IconData? suffixIcon,
+    Color? suffixColor,
+  }) =>
+      InputDecoration(
+        hintText: hint,
+        hintStyle: PosText.body(12.5, color: PosColors.muted),
+        prefixText: prefixText,
+        prefixStyle: PosText.body(13.5, color: PosColors.emerald, weight: FontWeight.w700),
+        prefixIcon: prefixIcon != null ? Icon(prefixIcon, size: 17, color: PosColors.emerald) : null,
+        suffixIcon: suffixIcon != null ? Icon(suffixIcon, size: 17, color: suffixColor ?? PosColors.muted) : null,
+        filled: true,
+        fillColor: PosColors.canvas,
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(11), borderSide: const BorderSide(color: PosColors.border)),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(11), borderSide: const BorderSide(color: PosColors.border)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(11), borderSide: const BorderSide(color: PosColors.gold)),
+      );
+
+  Widget _buildLeftPhotoColumn() => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AspectRatio(
+            aspectRatio: 16 / 10,
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: PosColors.border),
+                color: PosColors.surfaceWarm,
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  PosDishThumb(
+                    url: _imageCtrl.text.trim(),
+                    width: double.infinity,
+                    height: double.infinity,
+                    radius: 13,
+                  ),
+                  if (_badgeCtrl.text.trim().isNotEmpty)
+                    Positioned(
+                      top: 10,
+                      left: 10,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: PosColors.sidebarDeep.withValues(alpha: 0.88),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: PosColors.gold.withValues(alpha: 0.5)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.check_rounded, size: 12, color: PosColors.goldLight),
+                            const SizedBox(width: 4),
+                            Text(
+                              _badgeCtrl.text.trim().toUpperCase(),
+                              style: PosText.body(10, color: Colors.white, weight: FontWeight.w700, letterSpacing: 1.0),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF3F5EE),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: PosColors.emerald.withValues(alpha: 0.35), width: 1.2),
+            ),
+            child: Column(
+              children: [
+                Icon(
+                  _uploading ? Icons.cloud_sync_rounded : Icons.cloud_upload_outlined,
+                  size: 26,
+                  color: PosColors.emerald,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _uploading ? 'Uploading photo to Supabase...' : 'Upload dish image',
+                  style: PosText.body(12.5, color: PosColors.emerald, weight: FontWeight.w600),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: PosColors.emerald,
+                    backgroundColor: PosColors.surface,
+                    side: const BorderSide(color: PosColors.border),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                  ),
+                  onPressed: _uploading ? null : _handleBrowseFile,
+                  child: const Text('Browse Files', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'PNG, JPG up to 5MB • 1200 × 900 recommended',
+                  style: PosText.body(10, color: PosColors.muted),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              TextButton.icon(
+                onPressed: _uploading ? null : _handleBrowseFile,
+                icon: const Icon(Icons.refresh_rounded, size: 15, color: PosColors.emerald),
+                label: const Text('Replace', style: TextStyle(fontSize: 12, color: PosColors.emerald)),
+              ),
+              TextButton.icon(
+                onPressed: () {
+                  _imageCtrl.clear();
+                  setState(() {});
+                },
+                icon: const Icon(Icons.delete_outline_rounded, size: 15, color: PosColors.dangerText),
+                label: const Text('Remove', style: TextStyle(fontSize: 12, color: PosColors.dangerText)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text('Image URL', style: PosText.body(11.5, color: PosColors.emerald, weight: FontWeight.w600)),
+          const SizedBox(height: 4),
+          TextField(
+            controller: _imageCtrl,
+            onChanged: (_) => setState(() {}),
+            style: PosText.body(12.5, color: PosColors.ink),
+            decoration: _modalInput('assets/menu/sushi.png or https://...', suffixIcon: Icons.link_rounded),
+          ),
+          const SizedBox(height: 10),
+          Text('Badge (SIGNATURE, NEW)', style: PosText.body(11.5, color: PosColors.emerald, weight: FontWeight.w600)),
+          const SizedBox(height: 4),
+          TextField(
+            controller: _badgeCtrl,
+            onChanged: (_) => setState(() {}),
+            style: PosText.body(12.5, color: PosColors.ink),
+            decoration: _modalInput('SIGNATURE', suffixIcon: Icons.workspace_premium_outlined, suffixColor: PosColors.goldDark),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Icon(Icons.info_outline_rounded, size: 13, color: PosColors.muted),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  'This image appears on the Web Storefront menu.',
+                  style: PosText.body(10.5, color: PosColors.muted),
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+
+  Widget _buildRightFieldsColumn() => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                flex: 3,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Dish Name * (e.g. Double Smash Burger)', style: PosText.body(11.5, color: PosColors.emerald, weight: FontWeight.w600)),
+                    const SizedBox(height: 5),
+                    TextField(controller: _nameCtrl, style: PosText.body(13.5, color: PosColors.ink), decoration: _modalInput('Salmon Nigiri Set (8 pcs)')),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                flex: 2,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Price ₹ *', style: PosText.body(11.5, color: PosColors.emerald, weight: FontWeight.w600)),
+                    const SizedBox(height: 5),
+                    TextField(
+                      controller: _priceCtrl,
+                      keyboardType: TextInputType.number,
+                      style: PosText.body(13.5, color: PosColors.ink, weight: FontWeight.w600),
+                      decoration: _modalInput('649', prefixText: '₹ '),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Category *', style: PosText.body(11.5, color: PosColors.emerald, weight: FontWeight.w600)),
+                    const SizedBox(height: 5),
+                    DropdownButtonFormField<String>(
+                      key: ValueKey('cat_$_category'),
+                      initialValue: _category,
+                      isExpanded: true,
+                      decoration: _modalInput(''),
+                      items: _categories.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+                      onChanged: (v) {
+                        if (v != null) setState(() => _category = v);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Serves (e.g. Serves 1-2)', style: PosText.body(11.5, color: PosColors.emerald, weight: FontWeight.w600)),
+                    const SizedBox(height: 5),
+                    TextField(
+                      controller: _servesCtrl,
+                      style: PosText.body(13, color: PosColors.ink),
+                      decoration: _modalInput('Serves 1-2', prefixIcon: Icons.groups_outlined),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Text('Description shown on Web Storefront', style: PosText.body(11.5, color: PosColors.emerald, weight: FontWeight.w600)),
+          const SizedBox(height: 5),
+          TextField(
+            controller: _descCtrl,
+            maxLines: 4,
+            maxLength: 140,
+            onChanged: (_) => setState(() {}),
+            style: PosText.body(13.5, color: PosColors.ink),
+            decoration: _modalInput('Fresh Norwegian salmon, sushi rice, wasabi, nikiri glaze...').copyWith(
+              counterText: '${_descCtrl.text.length} / 140',
+              counterStyle: PosText.body(11, color: PosColors.muted),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              _pillToggle(
+                label: _isVeg ? 'Pure Veg' : 'Non-Veg',
+                bg: _isVeg ? PosColors.successBg : const Color(0xFFFDF0ED),
+                border: _isVeg ? PosColors.successText.withValues(alpha: 0.35) : PosColors.dangerText.withValues(alpha: 0.35),
+                fg: _isVeg ? PosColors.successText : PosColors.ink,
+                leading: Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: _isVeg ? PosColors.successText : PosColors.dangerText,
+                  ),
+                ),
+                onTap: () => setState(() => _isVeg = !_isVeg),
+              ),
+              _pillToggle(
+                label: 'Available on Web',
+                bg: _isAvailable ? const Color(0xFFD9EBE0) : PosColors.canvas,
+                border: _isAvailable ? PosColors.emerald.withValues(alpha: 0.45) : PosColors.border,
+                fg: PosColors.emerald,
+                leading: Icon(
+                  _isAvailable ? Icons.check_circle_rounded : Icons.circle_outlined,
+                  size: 16,
+                  color: _isAvailable ? PosColors.emerald : PosColors.muted,
+                ),
+                onTap: () => setState(() => _isAvailable = !_isAvailable),
+              ),
+              _pillToggle(
+                label: 'Bestseller',
+                bg: _isBestseller ? const Color(0xFFFAF0D1) : PosColors.canvas,
+                border: _isBestseller ? PosColors.gold : PosColors.border,
+                fg: PosColors.ink,
+                leading: Icon(
+                  _isBestseller ? Icons.check_circle_rounded : Icons.star_outline_rounded,
+                  size: 16,
+                  color: _isBestseller ? PosColors.goldDark : PosColors.muted,
+                ),
+                onTap: () => setState(() => _isBestseller = !_isBestseller),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('Spice Level:', style: PosText.body(13, color: PosColors.ink, weight: FontWeight.w600)),
+              Container(
+                decoration: BoxDecoration(
+                  color: PosColors.canvas,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: PosColors.border),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var lvl = 1; lvl <= 3; lvl++)
+                      InkWell(
+                        onTap: () => setState(() => _spiceLevel = lvl),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: _spiceLevel == lvl ? const Color(0xFFD9EBE0) : Colors.transparent,
+                            border: lvl > 1
+                                ? const Border(left: BorderSide(color: PosColors.border))
+                                : null,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                lvl == 1 ? '🌶 Mild' : (lvl == 2 ? '🌶🌶' : '🌶🌶🌶'),
+                                style: PosText.body(
+                                  12.5,
+                                  color: PosColors.ink,
+                                  weight: _spiceLevel == lvl ? FontWeight.w700 : FontWeight.w500,
+                                ),
+                              ),
+                              if (_spiceLevel == lvl) ...[
+                                const SizedBox(width: 6),
+                                const Icon(Icons.check_circle_rounded, size: 15, color: PosColors.emerald),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final isWide = MediaQuery.sizeOf(context).width >= 820;
+    final existing = widget.existing;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(20),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 880, maxHeight: 740),
+        child: Container(
+          decoration: BoxDecoration(
+            color: PosColors.surface,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: PosColors.border, width: 1.2),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.24),
+                blurRadius: 48,
+                offset: const Offset(0, 24),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 18, 20, 14),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: PosColors.emerald,
+                        border: Border.all(color: PosColors.gold, width: 1.2),
+                      ),
+                      child: const Icon(Icons.restaurant_rounded, size: 20, color: PosColors.goldLight),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            existing == null ? 'Add New Dish' : 'Edit Dish',
+                            style: PosText.display(26, color: PosColors.emerald),
+                          ),
+                          Text(
+                            'Update menu details for the web storefront',
+                            style: PosText.body(12.5, color: PosColors.muted),
+                          ),
+                        ],
+                      ),
+                    ),
+                    InkWell(
+                      onTap: _saving ? null : () => Navigator.of(context).pop(),
+                      borderRadius: BorderRadius.circular(999),
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: PosColors.canvas,
+                          border: Border.all(color: PosColors.border),
+                        ),
+                        child: const Icon(Icons.close_rounded, size: 18, color: PosColors.emerald),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1, color: PosColors.border),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: isWide
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(width: 280, child: _buildLeftPhotoColumn()),
+                            const SizedBox(width: 26),
+                            Expanded(child: _buildRightFieldsColumn()),
+                          ],
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildLeftPhotoColumn(),
+                            const SizedBox(height: 20),
+                            _buildRightFieldsColumn(),
+                          ],
+                        ),
+                ),
+              ),
+              const Divider(height: 1, color: PosColors.border),
+              Container(
+                color: PosColors.canvas.withValues(alpha: 0.6),
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                child: Row(
+                  children: [
+                    const Icon(Icons.schedule_rounded, size: 15, color: PosColors.muted),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Changes publish live to Sri Tabemashou Web Storefront',
+                        style: PosText.body(11.5, color: PosColors.muted),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _saving ? null : () => Navigator.of(context).pop(),
+                      child: Text('Cancel', style: PosText.body(13.5, color: PosColors.emerald, weight: FontWeight.w600)),
+                    ),
+                    const SizedBox(width: 10),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: PosColors.emerald,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+                      ),
+                      onPressed: _saving ? null : _handleSave,
+                      child: _saving
+                          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                          : Text(
+                              existing == null ? 'Publish Dish  →' : 'Save Changes  →',
+                              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

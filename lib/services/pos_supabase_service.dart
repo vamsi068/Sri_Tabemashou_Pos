@@ -1,0 +1,668 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:http/http.dart' as http;
+import '../config/supabase_config.dart';
+import '../models/pos_models.dart';
+import 'pos_location_service.dart';
+
+class PosApiException implements Exception {
+  const PosApiException(this.message, {this.statusCode});
+  final String message;
+  final int? statusCode;
+
+  @override
+  String toString() => message;
+}
+
+class PosSnapshot {
+  const PosSnapshot({
+    required this.profile,
+    required this.menuItems,
+    required this.orders,
+    required this.tables,
+    required this.inventory,
+    required this.settings,
+    required this.missingTables,
+    this.staffMembers = const [],
+    this.loginLogs = const [],
+  });
+
+  final PosRestaurantProfile profile;
+  final List<PosMenuItem> menuItems;
+  final List<PosOrder> orders;
+  final List<PosTableModel> tables;
+  final List<PosInventoryItem> inventory;
+  final PosSettingsModel settings;
+  final List<String> missingTables;
+  final List<PosStaffMember> staffMembers;
+  final List<PosLoginLogEntry> loginLogs;
+}
+
+class PosSupabaseService {
+  PosSupabaseService({http.Client? client}) : _client = client ?? http.Client();
+
+  final http.Client _client;
+  static const Duration _timeout = Duration(seconds: 12);
+
+  String? _accessToken;
+
+  void setAccessToken(String? token) => _accessToken = token;
+
+  Map<String, String> _headers({bool write = false, String? prefer}) {
+    final map = <String, String>{
+      'apikey': PosSupabaseConfig.publishableKey,
+      'Accept': 'application/json',
+    };
+    if (_accessToken != null && _accessToken!.isNotEmpty) {
+      map['Authorization'] = 'Bearer $_accessToken';
+    }
+    if (write) {
+      map['Content-Type'] = 'application/json';
+    }
+    if (prefer != null) {
+      map['Prefer'] = prefer;
+    }
+    return map;
+  }
+
+  Future<PosAuthSession> signIn({
+    required String email,
+    required String password,
+    PosGeoPosition? location,
+  }) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    final uri = PosSupabaseConfig.authUri('token', {'grant_type': 'password'});
+    final res = await _client
+        .post(
+          uri,
+          headers: const {
+            'apikey': PosSupabaseConfig.publishableKey,
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({
+            'email': normalizedEmail,
+            'password': password,
+          }),
+        )
+        .timeout(_timeout);
+
+    final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      final msg = decoded is Map
+          ? (decoded['error_description'] ??
+                  decoded['msg'] ??
+                  decoded['message'] ??
+                  'Invalid email or password.')
+              .toString()
+          : 'Sign-in failed (HTTP ${res.statusCode}).';
+      throw PosApiException(msg, statusCode: res.statusCode);
+    }
+
+    final map = decoded as Map<String, dynamic>;
+    final token = (map['access_token'] ?? '').toString();
+    final refresh = (map['refresh_token'] ?? '').toString();
+    final user = map['user'] as Map<String, dynamic>?;
+    final userId = (user?['id'] ?? '').toString();
+    final userEmail = (user?['email'] ?? normalizedEmail).toString().toLowerCase();
+    final meta = user?['user_metadata'] as Map<String, dynamic>?;
+    final fallbackName = (meta?['full_name'] ?? meta?['name'] ?? 'Admin').toString();
+
+    _accessToken = token;
+
+    // Server-side role & Restaurant Wi-Fi IP / GPS verification
+    final verifyRes = await _client
+        .post(
+          PosSupabaseConfig.rpcUri('pos_verify_login_access'),
+          headers: _headers(write: true),
+          body: jsonEncode({
+            'p_lat': location?.latitude,
+            'p_lng': location?.longitude,
+            'p_accuracy': location?.accuracyMeters,
+          }),
+        )
+        .timeout(_timeout);
+
+    if (verifyRes.statusCode == 404) {
+      // Schema not yet upgraded with pos_verify_login_access:
+      // Admin can still sign in unrestricted; Staff is strictly blocked (fail-closed).
+      if (userEmail == PosSupabaseConfig.defaultAdminEmail) {
+        return PosAuthSession(
+          accessToken: token,
+          refreshToken: refresh,
+          userId: userId,
+          email: userEmail,
+          displayName: fallbackName,
+          role: 'admin',
+          jobTitle: 'Owner / Admin',
+          roleLabel: 'Admin • Unrestricted',
+          passwordChanged: false,
+          verifiedBy: 'Admin • Unrestricted Anywhere',
+          needsSecuritySqlSetup: true,
+        );
+      }
+      await _revokeRemoteSession(token);
+      _accessToken = null;
+      throw const PosApiException(
+        'Staff Wi-Fi & GPS security is not initialized yet. Ask Admin to run the latest supabase/pos_schema_and_rls.sql in Supabase SQL Editor.',
+        statusCode: 403,
+      );
+    }
+
+    if (verifyRes.statusCode < 200 || verifyRes.statusCode >= 300) {
+      await _revokeRemoteSession(token);
+      _accessToken = null;
+      _throwIfError(verifyRes, 'verify staff location / Wi-Fi access');
+    }
+
+    final verifyBody = jsonDecode(utf8.decode(verifyRes.bodyBytes));
+    final verifyMap = verifyBody is Map<String, dynamic>
+        ? verifyBody
+        : <String, dynamic>{};
+
+    final allowed = verifyMap['allowed'] == true;
+    final role = (verifyMap['role'] ?? 'staff').toString().toLowerCase();
+    final fullName = (verifyMap['full_name'] ?? fallbackName).toString();
+    final jobTitle =
+        (verifyMap['job_title'] ?? (role == 'admin' ? 'Owner / Admin' : 'Staff'))
+            .toString();
+    final reason = (verifyMap['reason'] ??
+            'Access denied. Staff must sign in from the Restaurant Wi-Fi or restaurant GPS location.')
+        .toString();
+
+    if (!allowed) {
+      await _revokeRemoteSession(token);
+      _accessToken = null;
+      throw PosApiException(reason, statusCode: 403);
+    }
+
+    final isAdmin = role == 'admin';
+    final verifiedBy = (verifyMap['verified_by'] ??
+            (isAdmin ? 'Admin • Unrestricted Anywhere' : 'Restaurant Verified'))
+        .toString();
+    final clientIp = (verifyMap['client_ip'] ?? '').toString();
+    final passwordChanged = (verifyMap['password_changed'] as bool?) ?? !isAdmin;
+
+    return PosAuthSession(
+      accessToken: token,
+      refreshToken: refresh,
+      userId: userId,
+      email: userEmail,
+      displayName: fullName,
+      role: role,
+      jobTitle: jobTitle,
+      roleLabel: isAdmin ? 'Admin • Unrestricted' : '$jobTitle • Verified',
+      passwordChanged: passwordChanged,
+      clientIp: clientIp,
+      verifiedBy: verifiedBy,
+    );
+  }
+
+  Future<void> _revokeRemoteSession(String token) async {
+    try {
+      await _client
+          .post(
+            PosSupabaseConfig.authUri('logout'),
+            headers: {
+              'apikey': PosSupabaseConfig.publishableKey,
+              'Authorization': 'Bearer $token',
+            },
+          )
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
+  }
+
+  void signOut() {
+    final token = _accessToken;
+    _accessToken = null;
+    if (token != null && token.isNotEmpty) {
+      unawaited(_revokeRemoteSession(token));
+    }
+  }
+
+  /// Changes the currently signed-in user's password via Supabase Auth (`PUT /auth/v1/user`)
+  /// after verifying their current password.
+  Future<String> changeOwnPassword({
+    required String email,
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    if (newPassword.length < 6) {
+      throw const PosApiException('New password must be at least 6 characters.');
+    }
+
+    // Step 1: Verify current password to prevent unauthorized password changes
+    final verifyRes = await _client
+        .post(
+          PosSupabaseConfig.authUri('token', {'grant_type': 'password'}),
+          headers: const {
+            'apikey': PosSupabaseConfig.publishableKey,
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({
+            'email': email.trim().toLowerCase(),
+            'password': currentPassword,
+          }),
+        )
+        .timeout(_timeout);
+
+    if (verifyRes.statusCode < 200 || verifyRes.statusCode >= 300) {
+      throw const PosApiException(
+        'Current password is incorrect.',
+        statusCode: 401,
+      );
+    }
+
+    final verifyJson = jsonDecode(utf8.decode(verifyRes.bodyBytes));
+    final freshToken = (verifyJson is Map ? verifyJson['access_token'] : null)
+        ?.toString();
+    if (freshToken != null && freshToken.isNotEmpty) {
+      _accessToken = freshToken;
+    }
+
+    // Step 2: Update password in Supabase Auth
+    final updateRes = await _client
+        .put(
+          PosSupabaseConfig.authUri('user'),
+          headers: _headers(write: true),
+          body: jsonEncode({
+            'password': newPassword,
+          }),
+        )
+        .timeout(_timeout);
+
+    _throwIfError(updateRes, 'update password');
+
+    // Step 3: Mark password_changed_at in pos_staff (best-effort)
+    try {
+      await _client
+          .post(
+            PosSupabaseConfig.rpcUri('pos_mark_password_changed'),
+            headers: _headers(write: true),
+            body: jsonEncode(const <String, dynamic>{}),
+          )
+          .timeout(_timeout);
+    } catch (_) {}
+
+    return _accessToken ?? '';
+  }
+
+  Future<String> detectCurrentWifiIp() async {
+    final res = await _client
+        .post(
+          PosSupabaseConfig.rpcUri('pos_get_client_ip'),
+          headers: _headers(write: true),
+          body: jsonEncode(const <String, dynamic>{}),
+        )
+        .timeout(_timeout);
+    _throwIfError(
+      res,
+      'detect Restaurant Wi-Fi IP (run supabase/pos_schema_and_rls.sql in Supabase SQL Editor)',
+    );
+    final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+    return decoded?.toString().trim() ?? '';
+  }
+
+  Future<PosStaffMember> createStaffMember({
+    required String email,
+    required String password,
+    required String fullName,
+    required String jobTitle,
+  }) async {
+    final res = await _client
+        .post(
+          PosSupabaseConfig.rpcUri('pos_admin_create_staff'),
+          headers: _headers(write: true),
+          body: jsonEncode({
+            'p_email': email.trim().toLowerCase(),
+            'p_password': password,
+            'p_full_name': fullName.trim(),
+            'p_job_title': jobTitle.trim(),
+          }),
+        )
+        .timeout(_timeout);
+    _throwIfError(res, 'create staff account');
+    final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+    if (decoded is Map<String, dynamic>) {
+      return PosStaffMember.fromJson(decoded);
+    }
+    return PosStaffMember(
+      userId: '',
+      email: email.trim().toLowerCase(),
+      fullName: fullName.trim(),
+      role: 'staff',
+      jobTitle: jobTitle.trim(),
+      isActive: true,
+    );
+  }
+
+  Future<void> resetStaffPassword({
+    required String userId,
+    required String newPassword,
+  }) async {
+    final res = await _client
+        .post(
+          PosSupabaseConfig.rpcUri('pos_admin_reset_staff_password'),
+          headers: _headers(write: true),
+          body: jsonEncode({
+            'p_user_id': userId,
+            'p_new_password': newPassword,
+          }),
+        )
+        .timeout(_timeout);
+    _throwIfError(res, 'reset staff password');
+  }
+
+  Future<void> updateStaffMember({
+    required String userId,
+    required String fullName,
+    required String jobTitle,
+    required bool isActive,
+  }) async {
+    final res = await _client
+        .post(
+          PosSupabaseConfig.rpcUri('pos_admin_update_staff'),
+          headers: _headers(write: true),
+          body: jsonEncode({
+            'p_user_id': userId,
+            'p_full_name': fullName.trim(),
+            'p_job_title': jobTitle.trim(),
+            'p_is_active': isActive,
+          }),
+        )
+        .timeout(_timeout);
+    _throwIfError(res, 'update staff account');
+  }
+
+  Future<void> deleteStaffMember({required String userId}) async {
+    final res = await _client
+        .post(
+          PosSupabaseConfig.rpcUri('pos_admin_delete_staff'),
+          headers: _headers(write: true),
+          body: jsonEncode({'p_user_id': userId}),
+        )
+        .timeout(_timeout);
+    _throwIfError(res, 'delete staff account');
+  }
+
+  /// Uploads a dish photo directly to Supabase Storage (`menu-images` bucket)
+  /// and returns its public HTTPS URL (allow-listed on the Web Storefront).
+  Future<String> uploadDishImage({
+    required Uint8List bytes,
+    required String fileName,
+    required String contentType,
+  }) async {
+    final safeName = fileName
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9._-]'), '_')
+        .replaceAll(RegExp(r'_+'), '_');
+    final objectPath = '${DateTime.now().millisecondsSinceEpoch}_$safeName';
+    final uri = PosSupabaseConfig.storageUploadUri(objectPath);
+
+    final headers = <String, String>{
+      'apikey': PosSupabaseConfig.publishableKey,
+      'Content-Type': contentType,
+      'x-upsert': 'true',
+    };
+    if (_accessToken != null && _accessToken!.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $_accessToken';
+    }
+
+    final res = await _client
+        .post(uri, headers: headers, body: bytes)
+        .timeout(const Duration(seconds: 25));
+    _throwIfError(res, 'upload dish image (make sure pos_schema_and_rls.sql created the menu-images bucket)');
+    return PosSupabaseConfig.storagePublicUrl(objectPath);
+  }
+
+  Future<List<Map<String, dynamic>>?> _getRows(
+    String table,
+    Map<String, String> query, {
+    required List<String> missingTables,
+  }) async {
+    final uri = PosSupabaseConfig.tableUri(table, query);
+    final res = await _client.get(uri, headers: _headers()).timeout(_timeout);
+
+    if (res.statusCode == 404) {
+      missingTables.add(table);
+      return null;
+    }
+    if (res.statusCode == 401 || res.statusCode == 403) {
+      throw PosApiException(
+        'Access denied for "$table" (HTTP ${res.statusCode}). Run pos_schema_and_rls.sql in Supabase.',
+        statusCode: res.statusCode,
+      );
+    }
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw PosApiException('Failed to load $table (HTTP ${res.statusCode}).', statusCode: res.statusCode);
+    }
+
+    final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+    if (decoded is! List) return <Map<String, dynamic>>[];
+    return decoded.whereType<Map<String, dynamic>>().toList();
+  }
+
+  Future<PosSnapshot> fetchAll() async {
+    final missing = <String>[];
+    final results = await Future.wait<List<Map<String, dynamic>>?>([
+      _getRows('site_settings', const {'select': '*', 'limit': '1'}, missingTables: missing),
+      _getRows('menu_items', const {'select': '*', 'order': 'sort_order.asc,name.asc'}, missingTables: missing),
+      _getRows('food_orders', const {'select': '*', 'order': 'created_at.desc', 'limit': '150'}, missingTables: missing)
+          .catchError((_) => <Map<String, dynamic>>[]),
+      _getRows('pos_tables', const {'select': '*', 'order': 'sort_order.asc'}, missingTables: missing)
+          .catchError((_) => <Map<String, dynamic>>[]),
+      _getRows('pos_inventory', const {'select': '*', 'order': 'name.asc'}, missingTables: missing)
+          .catchError((_) => <Map<String, dynamic>>[]),
+      _getRows('pos_settings', const {'select': '*', 'limit': '1'}, missingTables: missing)
+          .catchError((_) => <Map<String, dynamic>>[]),
+      _getRows('pos_staff', const {'select': '*', 'order': 'role.asc,full_name.asc'}, missingTables: missing)
+          .catchError((_) => <Map<String, dynamic>>[]),
+      _getRows('pos_login_logs', const {'select': '*', 'order': 'created_at.desc', 'limit': '25'}, missingTables: missing)
+          .catchError((_) => <Map<String, dynamic>>[]),
+    ]);
+
+    final settingsRow = (results[0] != null && results[0]!.isNotEmpty) ? results[0]!.first : null;
+    final posSettingsRow = (results[5] != null && results[5]!.isNotEmpty) ? results[5]!.first : null;
+
+    return PosSnapshot(
+      profile: PosRestaurantProfile.fromJson(settingsRow),
+      menuItems: (results[1] ?? const []).map(PosMenuItem.fromJson).toList(),
+      orders: (results[2] ?? const []).map(PosOrder.fromJson).toList(),
+      tables: (results[3] ?? const []).map(PosTableModel.fromJson).toList(),
+      inventory: (results[4] ?? const []).map(PosInventoryItem.fromJson).toList(),
+      settings: PosSettingsModel.fromJson(posSettingsRow),
+      missingTables: missing,
+      staffMembers: (results[6] ?? const []).map(PosStaffMember.fromJson).toList(),
+      loginLogs: (results[7] ?? const []).map(PosLoginLogEntry.fromJson).toList(),
+    );
+  }
+
+  Future<List<PosOrder>> fetchOrdersOnly() async {
+    final rows = await _getRows(
+      'food_orders',
+      const {'select': '*', 'order': 'created_at.desc', 'limit': '150'},
+      missingTables: <String>[],
+    );
+    return (rows ?? const []).map(PosOrder.fromJson).toList();
+  }
+
+  Future<void> upsertMenuItem(PosMenuItem item) async {
+    final uri = PosSupabaseConfig.tableUri('menu_items', {'on_conflict': 'id'});
+    final res = await _client
+        .post(
+          uri,
+          headers: _headers(write: true, prefer: 'resolution=merge-duplicates,return=minimal'),
+          body: jsonEncode(item.toPayload()),
+        )
+        .timeout(_timeout);
+    _throwIfError(res, 'save menu item');
+  }
+
+  Future<void> toggleMenuAvailability(String id, bool isAvailable) async {
+    final uri = PosSupabaseConfig.tableUri('menu_items', {'id': 'eq.$id'});
+    final res = await _client
+        .patch(
+          uri,
+          headers: _headers(write: true, prefer: 'return=minimal'),
+          body: jsonEncode({'is_available': isAvailable}),
+        )
+        .timeout(_timeout);
+    _throwIfError(res, 'update menu availability');
+  }
+
+  Future<void> deleteMenuItem(String id) async {
+    final uri = PosSupabaseConfig.tableUri('menu_items', {'id': 'eq.$id'});
+    final res = await _client
+        .delete(uri, headers: _headers(prefer: 'return=minimal'))
+        .timeout(_timeout);
+    _throwIfError(res, 'delete menu item');
+  }
+
+  Future<void> createPosOrder({
+    required String customerName,
+    required String customerPhone,
+    required List<PosOrderItem> items,
+    required double subtotalAmount,
+    required double serviceCharge,
+    required double taxAmount,
+    required double discountAmount,
+    required double totalAmount,
+    required String orderType,
+    required String tableLabel,
+    required String paymentMethod,
+    required String paymentStatus,
+    required String status,
+    String notes = '',
+  }) async {
+    final uri = PosSupabaseConfig.tableUri('food_orders');
+    final res = await _client
+        .post(
+          uri,
+          headers: _headers(write: true, prefer: 'return=minimal'),
+          body: jsonEncode({
+            'customer_name': customerName.trim().isEmpty ? 'Walk-in Guest' : customerName.trim(),
+            'customer_phone': customerPhone.trim().isEmpty ? '+91 88859 99948' : customerPhone.trim(),
+            'items': items.map((e) => e.toJson()).toList(),
+            'subtotal_amount': subtotalAmount,
+            'service_charge': serviceCharge,
+            'tax_amount': taxAmount,
+            'discount_amount': discountAmount,
+            'total_amount': totalAmount,
+            'order_type': orderType,
+            'table_label': tableLabel,
+            'source': 'pos',
+            'payment_method': paymentMethod,
+            'payment_status': paymentStatus,
+            'status': status,
+            'notes': notes.trim(),
+          }),
+        )
+        .timeout(_timeout);
+    _throwIfError(res, 'create POS order');
+  }
+
+  Future<void> updateOrderStatus(
+    String orderId, {
+    required String status,
+    String? paymentMethod,
+    String? paymentStatus,
+  }) async {
+    final payload = <String, dynamic>{'status': status};
+    if (paymentMethod != null) payload['payment_method'] = paymentMethod;
+    if (paymentStatus != null) payload['payment_status'] = paymentStatus;
+
+    final uri = PosSupabaseConfig.tableUri('food_orders', {'id': 'eq.$orderId'});
+    final res = await _client
+        .patch(
+          uri,
+          headers: _headers(write: true, prefer: 'return=minimal'),
+          body: jsonEncode(payload),
+        )
+        .timeout(_timeout);
+    _throwIfError(res, 'update order status');
+  }
+
+  Future<void> updateTableStatus({
+    required String tableId,
+    required String status,
+    required int guestCount,
+    String activeOrderRef = '',
+    double activeAmount = 0,
+  }) async {
+    final uri = PosSupabaseConfig.tableUri('pos_tables', {'id': 'eq.$tableId'});
+    final res = await _client
+        .patch(
+          uri,
+          headers: _headers(write: true, prefer: 'return=minimal'),
+          body: jsonEncode({
+            'status': status,
+            'guest_count': guestCount,
+            'active_order_ref': activeOrderRef,
+            'active_amount': activeAmount,
+            'seated_at': status == 'Available' ? null : DateTime.now().toUtc().toIso8601String(),
+            'updated_at': DateTime.now().toUtc().toIso8601String(),
+          }),
+        )
+        .timeout(_timeout);
+    _throwIfError(res, 'update table');
+  }
+
+  Future<void> upsertInventoryItem(PosInventoryItem item) async {
+    final uri = PosSupabaseConfig.tableUri('pos_inventory', {'on_conflict': 'id'});
+    final res = await _client
+        .post(
+          uri,
+          headers: _headers(write: true, prefer: 'resolution=merge-duplicates,return=minimal'),
+          body: jsonEncode(item.toPayload()),
+        )
+        .timeout(_timeout);
+    _throwIfError(res, 'save inventory item');
+  }
+
+  Future<void> saveSettings({
+    required PosSettingsModel settings,
+    required String brandName,
+    required String phonePrimary,
+    required String email,
+    required String address,
+  }) async {
+    final posUri = PosSupabaseConfig.tableUri('pos_settings', {'on_conflict': 'id'});
+    final r1 = await _client
+        .post(
+          posUri,
+          headers: _headers(write: true, prefer: 'resolution=merge-duplicates,return=minimal'),
+          body: jsonEncode(settings.toPayload()),
+        )
+        .timeout(_timeout);
+    _throwIfError(r1, 'save POS settings');
+
+    final siteUri = PosSupabaseConfig.tableUri('site_settings', {'id': 'eq.default'});
+    final r2 = await _client
+        .patch(
+          siteUri,
+          headers: _headers(write: true, prefer: 'return=minimal'),
+          body: jsonEncode({
+            'brand_name': brandName.trim(),
+            'phone_primary': phonePrimary.trim(),
+            'email_reservations': email.trim(),
+            'address': address.trim(),
+          }),
+        )
+        .timeout(_timeout);
+    _throwIfError(r2, 'update restaurant profile');
+  }
+
+  void _throwIfError(http.Response res, String action) {
+    if (res.statusCode >= 200 && res.statusCode < 300) return;
+    String detail = 'Failed to $action (HTTP ${res.statusCode}).';
+    try {
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      if (decoded is Map && decoded['message'] is String) {
+        detail = decoded['message'] as String;
+      }
+    } catch (_) {}
+    throw PosApiException(detail, statusCode: res.statusCode);
+  }
+
+  void dispose() => _client.close();
+}
