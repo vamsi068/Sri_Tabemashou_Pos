@@ -1,12 +1,12 @@
 {
-    "name": "sri_tabemashou_pos",
-    "short_name": "sri_tabemashou_pos",
+    "name": "Sri Tabemashou POS",
+    "short_name": "Tabemashou POS",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
+    "background_color": "#FAF3E8",
+    "theme_color": "#053C39",
+    "description": "Sri Tabemashou Restaurant POS — Billing, Live Web Orders, Kitchen Display System (KDS), Tables, Menu Sync & Inventory.",
+    "orientation": "any",
     "prefer_related_applications": false,
     "icons": [
         {

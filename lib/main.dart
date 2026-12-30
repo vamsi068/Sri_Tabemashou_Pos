@@ -1,10 +1,34 @@
+import 'package:firebase_analytics/firebase_analytics.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'firebase_options.dart';
 import 'pages/login_page.dart';
 import 'pages/pos_shell.dart';
 import 'state/pos_controller.dart';
 import 'theme/pos_theme.dart';
 
-void main() => runApp(const SriTabemashouPosApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await _initializeFirebase();
+  runApp(const SriTabemashouPosApp());
+}
+
+Future<void> _initializeFirebase() async {
+  final isSupported =
+      kIsWeb || defaultTargetPlatform == TargetPlatform.android;
+  if (!isSupported) return;
+  try {
+    if (Firebase.apps.isEmpty) {
+      await Firebase.initializeApp(
+        options: DefaultFirebaseOptions.currentPlatform,
+      );
+    }
+    await FirebaseAnalytics.instance.logAppOpen();
+  } catch (e) {
+    debugPrint('Firebase initialization skipped: $e');
+  }
+}
 
 class SriTabemashouPosApp extends StatefulWidget {
   const SriTabemashouPosApp({super.key, this.controller});
@@ -37,6 +61,9 @@ class _SriTabemashouPosAppState extends State<SriTabemashouPosApp> {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Sri Tabemashou POS',
+      navigatorObservers: Firebase.apps.isNotEmpty
+          ? [FirebaseAnalyticsObserver(analytics: FirebaseAnalytics.instance)]
+          : const [],
       theme: ThemeData(
         useMaterial3: true,
         scaffoldBackgroundColor: PosColors.canvas,

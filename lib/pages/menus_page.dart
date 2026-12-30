@@ -26,6 +26,7 @@ class PosMenusPage extends StatefulWidget {
 
 class _PosMenusPageState extends State<PosMenusPage> {
   String _categoryFilter = 'All';
+  String _sortBy = 'Name';
 
   static const List<String> _defaultCategories = <String>[
     'Burger',
@@ -72,7 +73,7 @@ class _PosMenusPageState extends State<PosMenusPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: PosColors.surface,
-        title: Text('Remove Dish?', style: PosText.display(20, color: PosColors.emerald)),
+        title: Text('Remove Dish?', style: PosText.display(20, color: PosColors.ink)),
         content: Text('Delete "${item.name}" from both POS and the Web Storefront?', style: PosText.body(13.5)),
         actions: [
           TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
@@ -92,168 +93,440 @@ class _PosMenusPageState extends State<PosMenusPage> {
   @override
   Widget build(BuildContext context) {
     final all = widget.controller.menuItems;
-    final cats = <String>['All', ...{for (final m in all) m.category}];
+    final catCounts = <String, int>{};
+    for (final m in all) {
+      catCounts[m.category] = (catCounts[m.category] ?? 0) + 1;
+    }
+    final cats = <String>['All', ...catCounts.keys];
     if (!cats.contains(_categoryFilter)) _categoryFilter = 'All';
 
     final q = widget.searchQuery.trim().toLowerCase();
     final filtered = all.where((m) {
       final catOk = _categoryFilter == 'All' || m.category == _categoryFilter;
-      final qOk = q.isEmpty || m.name.toLowerCase().contains(q) || m.category.toLowerCase().contains(q);
+      final qOk = q.isEmpty ||
+          m.name.toLowerCase().contains(q) ||
+          m.category.toLowerCase().contains(q) ||
+          m.description.toLowerCase().contains(q);
       return catOk && qOk;
     }).toList();
 
+    if (_sortBy == 'Name') {
+      filtered.sort((a, b) => a.name.compareTo(b.name));
+    } else if (_sortBy == 'Price Low') {
+      filtered.sort((a, b) => a.price.compareTo(b.price));
+    } else if (_sortBy == 'Price High') {
+      filtered.sort((a, b) => b.price.compareTo(a.price));
+    }
+
     final availableCount = all.where((m) => m.isAvailable).length;
+    final unavailableCount = all.length - availableCount;
+    final isCompact = MediaQuery.sizeOf(context).width < 1080;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          PosCard(
-            color: PosColors.sidebarDeep,
-            borderColor: PosColors.gold.withValues(alpha: 0.45),
-            child: Wrap(
-              spacing: 16,
-              runSpacing: 12,
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+      child: isCompact
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildMenuMainCard(all, cats, filtered),
+                const SizedBox(height: 16),
+                _buildCategoriesSidebar(all.length, catCounts, availableCount, unavailableCount),
+              ],
+            )
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(flex: 8, child: _buildMenuMainCard(all, cats, filtered)),
+                const SizedBox(width: 16),
+                SizedBox(
+                  width: 256,
+                  child: _buildCategoriesSidebar(all.length, catCounts, availableCount, unavailableCount),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _buildMenuMainCard(
+    List<PosMenuItem> all,
+    List<String> cats,
+    List<PosMenuItem> filtered,
+  ) =>
+      PosCard(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              spacing: 12,
+              runSpacing: 10,
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.sync_rounded, color: PosColors.goldLight, size: 22),
-                    const SizedBox(width: 12),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text('Live Web Storefront Sync Active', style: PosText.display(18, color: Colors.white)),
-                        Text(
-                          '$availableCount of ${all.length} dishes published live to Sri Tabemashou Web Page.',
-                          style: PosText.body(12, color: const Color(0xFFCBD5C0)),
-                        ),
+                        Text('Menu Management',
+                            style: PosText.display(22, color: PosColors.ink)),
+                        const SizedBox(width: 10),
+                        PosStatusBadge(label: '${all.length} items'),
                       ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Manage dishes, prices & availability — synced live to Supabase & Web Storefront.',
+                      style: PosText.body(12, color: PosColors.muted),
                     ),
                   ],
                 ),
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: PosColors.gold,
-                    foregroundColor: PosColors.sidebarDeep,
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: PosColors.canvas,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: PosColors.border),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: _sortBy,
+                          isDense: true,
+                          items: const ['Name', 'Price Low', 'Price High']
+                              .map((s) => DropdownMenuItem(
+                                    value: s,
+                                    child: Text('Sort: $s',
+                                        style: PosText.body(12,
+                                            color: PosColors.ink,
+                                            weight: FontWeight.w600)),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) setState(() => _sortBy = v);
+                          },
+                        ),
+                      ),
+                    ),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: PosColors.emerald,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 12),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(11)),
+                      ),
+                      onPressed: () => _openDishEditor(),
+                      icon: const Icon(Icons.add_rounded, size: 17),
+                      label: const Text('Add Item',
+                          style: TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: cats.map((cat) {
+                  final active = _categoryFilter == cat;
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(cat),
+                      selected: active,
+                      selectedColor: PosColors.emerald,
+                      backgroundColor: PosColors.canvas,
+                      side: const BorderSide(color: PosColors.border),
+                      labelStyle: PosText.body(12,
+                          color: active ? Colors.white : PosColors.ink,
+                          weight: FontWeight.w600),
+                      onSelected: (_) => setState(() => _categoryFilter = cat),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+            const SizedBox(height: 14),
+            if (filtered.isEmpty)
+              Padding(
+                padding: const EdgeInsets.all(36),
+                child: Center(
+                  child: Text(
+                    'No dishes found. Tap "+ Add Item" to publish a dish to Supabase & Web Storefront.',
+                    style: PosText.body(13, color: PosColors.muted),
                   ),
-                  onPressed: () => _openDishEditor(),
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('Add New Dish', style: TextStyle(fontWeight: FontWeight.w700)),
+                ),
+              )
+            else
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: DataTable(
+                  headingRowHeight: 36,
+                  dataRowMinHeight: 62,
+                  dataRowMaxHeight: 70,
+                  horizontalMargin: 12,
+                  columnSpacing: 12,
+                  columns: const [
+                    DataColumn(
+                        label: Text('DISH',
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: PosColors.muted))),
+                    DataColumn(
+                        label: Text('CATEGORY',
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: PosColors.muted))),
+                    DataColumn(
+                        label: Text('DESCRIPTION',
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: PosColors.muted))),
+                    DataColumn(
+                        label: Text('PRICE',
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: PosColors.muted))),
+                    DataColumn(
+                        label: Text('AVAILABILITY',
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: PosColors.muted))),
+                    DataColumn(
+                        label: Text('ACTIONS',
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: PosColors.muted))),
+                  ],
+                  rows: filtered.map((m) {
+                    return DataRow(cells: [
+                      DataCell(Row(
+                        children: [
+                          PosDishThumb(
+                              url: m.imageUrl, width: 44, height: 44, radius: 10),
+                          const SizedBox(width: 10),
+                          SizedBox(
+                            width: 170,
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(m.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: PosText.body(13,
+                                        color: PosColors.ink,
+                                        weight: FontWeight.w600)),
+                                const SizedBox(height: 2),
+                                Wrap(
+                                  spacing: 4,
+                                  runSpacing: 4,
+                                  children: [
+                                    PosStatusBadge(
+                                        label: m.isVeg ? 'Veg' : 'Non-Veg'),
+                                    if (m.isBestseller)
+                                      const PosStatusBadge(label: 'Bestseller'),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      )),
+                      DataCell(Text(m.category,
+                          style: PosText.body(12.5,
+                              color: PosColors.body, weight: FontWeight.w500))),
+                      DataCell(SizedBox(
+                        width: 135,
+                        child: Text(m.description,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: PosText.body(11.5, color: PosColors.muted)),
+                      )),
+                      DataCell(Text(m.formattedPrice,
+                          style: PosText.body(13.5,
+                              color: PosColors.ink, weight: FontWeight.w700))),
+                      DataCell(Switch(
+                        value: m.isAvailable,
+                        activeTrackColor: PosColors.emerald,
+                        onChanged: (_) =>
+                            widget.controller.toggleMenuAvailability(m),
+                      )),
+                      DataCell(Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Edit dish',
+                            onPressed: () => _openDishEditor(existing: m),
+                            icon: const Icon(Icons.edit_outlined,
+                                size: 18, color: PosColors.ink),
+                          ),
+                          IconButton(
+                            tooltip: 'Delete dish',
+                            onPressed: () => _confirmDelete(m),
+                            icon: const Icon(Icons.delete_outline_rounded,
+                                size: 18, color: PosColors.dangerText),
+                          ),
+                        ],
+                      )),
+                    ]);
+                  }).toList(),
+                ),
+              ),
+          ],
+        ),
+      );
+
+  Widget _buildCategoriesSidebar(
+    int totalItems,
+    Map<String, int> catCounts,
+    int availableCount,
+    int unavailableCount,
+  ) =>
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          PosCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text('Categories',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PosText.display(16, color: PosColors.ink)),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () => _openDishEditor(),
+                      child: const Text('+ New',
+                          style: TextStyle(
+                              color: PosColors.emerald,
+                              fontWeight: FontWeight.w600)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                _catRow('All', 'All Items', totalItems),
+                for (final entry in catCounts.entries)
+                  _catRow(entry.key, entry.key, entry.value),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          PosCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Menu Availability',
+                    style: PosText.display(15, color: PosColors.ink)),
+                const SizedBox(height: 4),
+                Text(
+                  'Dishes toggled off are immediately hidden from POS Billing and the Sri Tabemashou Web Storefront.',
+                  style: PosText.body(11.5, color: PosColors.muted),
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  decoration: BoxDecoration(
+                    color: PosColors.canvas,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: PosColors.borderLight),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                          child: _countStat(
+                              '$totalItems', 'Total', PosColors.ink)),
+                      Expanded(
+                          child: _countStat('$availableCount', 'Available',
+                              PosColors.successText)),
+                      Expanded(
+                          child: _countStat('$unavailableCount', 'Hidden',
+                              PosColors.dangerText)),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 18),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: cats.map((cat) {
-              final active = _categoryFilter == cat;
-              return ChoiceChip(
-                label: Text(cat),
-                selected: active,
-                selectedColor: PosColors.emerald,
-                backgroundColor: PosColors.surface,
-                labelStyle: PosText.body(12.5, color: active ? Colors.white : PosColors.ink, weight: FontWeight.w600),
-                onSelected: (_) => setState(() => _categoryFilter = cat),
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 16),
-          PosCard(
-            padding: const EdgeInsets.all(14),
-            child: filtered.isEmpty
-                ? Padding(
-                    padding: const EdgeInsets.all(36),
-                    child: Center(
-                      child: Text(
-                        'No dishes found. Tap "Add New Dish" to publish your first menu item live to the web page.',
-                        style: PosText.body(13.5, color: PosColors.muted),
-                      ),
-                    ),
-                  )
-                : SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: DataTable(
-                      headingRowHeight: 40,
-                      dataRowMinHeight: 62,
-                      dataRowMaxHeight: 70,
-                      columnSpacing: 22,
-                      columns: const [
-                        DataColumn(label: Text('DISH', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: PosColors.muted))),
-                        DataColumn(label: Text('CATEGORY', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: PosColors.muted))),
-                        DataColumn(label: Text('PRICE', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: PosColors.muted))),
-                        DataColumn(label: Text('DIET', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: PosColors.muted))),
-                        DataColumn(label: Text('WEB STATUS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: PosColors.muted))),
-                        DataColumn(label: Text('ACTIONS', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: PosColors.muted))),
-                      ],
-                      rows: filtered.map((m) {
-                        return DataRow(cells: [
-                          DataCell(Row(
-                            children: [
-                              PosDishThumb(url: m.imageUrl, width: 44, height: 44, radius: 10),
-                              const SizedBox(width: 12),
-                              SizedBox(
-                                width: 220,
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(m.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: PosText.body(13, color: PosColors.ink, weight: FontWeight.w600)),
-                                    Text(m.description, maxLines: 1, overflow: TextOverflow.ellipsis, style: PosText.body(11, color: PosColors.muted)),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          )),
-                          DataCell(PosStatusBadge(label: m.category)),
-                          DataCell(Text(m.formattedPrice, style: PosText.body(13.5, color: PosColors.emerald, weight: FontWeight.w700))),
-                          DataCell(Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: m.isVeg ? PosColors.successBg : PosColors.dangerBg,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              m.isVeg ? 'Veg' : 'Non-Veg',
-                              style: PosText.body(11, color: m.isVeg ? PosColors.successText : PosColors.dangerText, weight: FontWeight.w600),
-                            ),
-                          )),
-                          DataCell(Switch(
-                            value: m.isAvailable,
-                            activeTrackColor: PosColors.emerald,
-                            onChanged: (_) => widget.controller.toggleMenuAvailability(m),
-                          )),
-                          DataCell(Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                tooltip: 'Edit dish',
-                                onPressed: () => _openDishEditor(existing: m),
-                                icon: const Icon(Icons.edit_outlined, size: 18, color: PosColors.emerald),
-                              ),
-                              IconButton(
-                                tooltip: 'Delete dish',
-                                onPressed: () => _confirmDelete(m),
-                                icon: const Icon(Icons.delete_outline_rounded, size: 18, color: PosColors.dangerText),
-                              ),
-                            ],
-                          )),
-                        ]);
-                      }).toList(),
-                    ),
-                  ),
-          ),
         ],
+      );
+
+  Widget _catRow(String key, String label, int count) {
+    final active = _categoryFilter == key;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: InkWell(
+        onTap: () => setState(() => _categoryFilter = key),
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          decoration: BoxDecoration(
+            color: active ? PosColors.tealSoft : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                key == 'All'
+                    ? Icons.grid_view_rounded
+                    : Icons.restaurant_menu_rounded,
+                size: 16,
+                color: active ? PosColors.emerald : PosColors.muted,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PosText.body(12.5,
+                      color: active ? PosColors.emerald : PosColors.ink,
+                      weight: active ? FontWeight.w700 : FontWeight.w500),
+                ),
+              ),
+              Text('$count',
+                  style: PosText.body(12,
+                      color: active ? PosColors.emerald : PosColors.muted,
+                      weight: FontWeight.w700)),
+            ],
+          ),
+        ),
       ),
     );
   }
+
+  Widget _countStat(String val, String label, Color color) => Column(
+        children: [
+          Text(val,
+              style: PosText.display(18, color: color, weight: FontWeight.w800)),
+          Text(label, style: PosText.body(10.5, color: PosColors.muted)),
+        ],
+      );
 }
 
 

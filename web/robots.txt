@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://sri-tabemashou-pos.thirumaniitsolution.info/sitemap.xml

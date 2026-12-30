@@ -154,7 +154,7 @@ class PosLoginLogEntry {
 
 class PosRestaurantProfile {
   const PosRestaurantProfile({
-    this.brandName = 'SRI TABEMASHOU',
+    this.brandName = 'Sri Tabemashou',
     this.tagline = 'JAPANESE • THAI • INDO-CHINESE',
     this.city = 'Vijayawada',
     this.establishedYear = '2018',
@@ -162,7 +162,7 @@ class PosRestaurantProfile {
         '59A-20-11/4, Tangellamudivari Street, Gurunanak Colony, Vijayawada, Andhra Pradesh - 520007',
     this.openHours = 'Open Daily 11 AM – 11 PM',
     this.phonePrimary = '+91 88859 99948',
-    this.email = 'tabemashou9@gmail.com',
+    this.email = 'sritabemashou@gmail.com',
     this.guestRating = 4.9,
   });
 
@@ -178,8 +178,9 @@ class PosRestaurantProfile {
 
   factory PosRestaurantProfile.fromJson(Map<String, dynamic>? json) {
     if (json == null) return const PosRestaurantProfile();
+    final rawBrand = (json['brand_name'] ?? '').toString().trim();
     return PosRestaurantProfile(
-      brandName: (json['brand_name'] ?? 'SRI TABEMASHOU').toString(),
+      brandName: rawBrand.isEmpty ? 'Sri Tabemashou' : rawBrand,
       tagline: (json['tagline'] ?? 'JAPANESE • THAI • INDO-CHINESE').toString(),
       city: (json['city'] ?? 'Vijayawada').toString(),
       establishedYear: (json['established_year'] ?? '2018').toString(),
@@ -188,7 +189,7 @@ class PosRestaurantProfile {
           .toString(),
       openHours: (json['open_hours'] ?? 'Open Daily 11 AM – 11 PM').toString(),
       phonePrimary: (json['phone_primary'] ?? '+91 88859 99948').toString(),
-      email: (json['email_reservations'] ?? 'tabemashou9@gmail.com').toString(),
+      email: (json['email_reservations'] ?? 'sritabemashou@gmail.com').toString(),
       guestRating: (json['guest_rating'] as num?)?.toDouble() ?? 4.9,
     );
   }
@@ -420,6 +421,11 @@ class PosTableModel {
     required this.activeOrderRef,
     required this.activeAmount,
     required this.sortOrder,
+    this.floorName = 'Ground Floor',
+    this.assignedServer = '',
+    this.reservationName = '',
+    this.reservationTime = '',
+    this.reservationNotes = '',
     this.seatedAt,
   });
 
@@ -427,29 +433,120 @@ class PosTableModel {
   final String label;
   final int seats;
   final String zone;
+  final String floorName;
   final String status;
   final int guestCount;
+  final String assignedServer;
   final String activeOrderRef;
   final double activeAmount;
+  final String reservationName;
+  final String reservationTime;
+  final String reservationNotes;
   final int sortOrder;
   final DateTime? seatedAt;
 
+  String get normalizedStatus => status == 'Available' ? 'Free' : status;
+  bool get isFree => normalizedStatus == 'Free';
+
   factory PosTableModel.fromJson(Map<String, dynamic> json) {
+    final rawStatus = (json['status'] ?? 'Free').toString();
     return PosTableModel(
       id: (json['id'] ?? '').toString(),
       label: (json['label'] ?? json['id'] ?? '').toString(),
       seats: (json['seats'] as num?)?.toInt() ?? 4,
-      zone: (json['zone'] ?? 'Main Floor').toString(),
-      status: (json['status'] ?? 'Available').toString(),
+      zone: (json['zone'] ?? 'Main Hall').toString(),
+      floorName: (json['floor_name'] ?? 'Ground Floor').toString(),
+      status: rawStatus == 'Available' ? 'Free' : rawStatus,
       guestCount: (json['guest_count'] as num?)?.toInt() ?? 0,
+      assignedServer: (json['assigned_server'] ?? '').toString(),
       activeOrderRef: (json['active_order_ref'] ?? '').toString(),
       activeAmount: (json['active_amount'] as num?)?.toDouble() ?? 0.0,
+      reservationName: (json['reservation_name'] ?? '').toString(),
+      reservationTime: (json['reservation_time'] ?? '').toString(),
+      reservationNotes: (json['reservation_notes'] ?? '').toString(),
       sortOrder: (json['sort_order'] as num?)?.toInt() ?? 1,
       seatedAt: json['seated_at'] != null
           ? DateTime.tryParse(json['seated_at'].toString())?.toLocal()
           : null,
     );
   }
+
+  Map<String, dynamic> toPayload() => {
+        'id': id,
+        'label': label.trim(),
+        'seats': seats.clamp(1, 24),
+        'zone': zone.trim(),
+        'floor_name': floorName.trim().isEmpty ? 'Ground Floor' : floorName.trim(),
+        'status': normalizedStatus,
+        'guest_count': guestCount,
+        'assigned_server': assignedServer.trim(),
+        'active_order_ref': activeOrderRef.trim(),
+        'active_amount': activeAmount,
+        'reservation_name': reservationName.trim(),
+        'reservation_time': reservationTime.trim(),
+        'reservation_notes': reservationNotes.trim(),
+        'sort_order': sortOrder,
+      };
+}
+
+class PosPrinterModel {
+  const PosPrinterModel({
+    required this.id,
+    required this.name,
+    required this.model,
+    required this.connectionInfo,
+    required this.station,
+    required this.isOnline,
+    this.sortOrder = 1,
+  });
+
+  final String id;
+  final String name;
+  final String model;
+  final String connectionInfo;
+  final String station;
+  final bool isOnline;
+  final int sortOrder;
+
+  factory PosPrinterModel.fromJson(Map<String, dynamic> json) {
+    return PosPrinterModel(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? 'Printer').toString(),
+      model: (json['model'] ?? 'Thermal 80mm').toString(),
+      connectionInfo: (json['connection_info'] ?? 'USB').toString(),
+      station: (json['station'] ?? 'Counter').toString(),
+      isOnline: (json['is_online'] as bool?) ?? true,
+      sortOrder: (json['sort_order'] as num?)?.toInt() ?? 1,
+    );
+  }
+
+  Map<String, dynamic> toPayload() => {
+        'id': id,
+        'name': name.trim(),
+        'model': model.trim(),
+        'connection_info': connectionInfo.trim(),
+        'station': station.trim(),
+        'is_online': isOnline,
+        'sort_order': sortOrder,
+      };
+
+  PosPrinterModel copyWith({
+    String? name,
+    String? model,
+    String? connectionInfo,
+    String? station,
+    bool? isOnline,
+    int? sortOrder,
+  }) =>
+      PosPrinterModel(
+        id: id,
+        name: name ?? this.name,
+        model: model ?? this.model,
+        connectionInfo: connectionInfo ?? this.connectionInfo,
+        station: station ?? this.station,
+        isOnline: isOnline ?? this.isOnline,
+        sortOrder: sortOrder ?? this.sortOrder,
+      );
 }
 
 class PosInventoryItem {
@@ -463,21 +560,29 @@ class PosInventoryItem {
     required this.maxQuantity,
     required this.reorderLevel,
     required this.unit,
+    this.supplier = '',
+    this.unitCost = 0,
     this.imageUrl = '',
+    this.updatedAt,
   });
 
   final String id;
   final String name;
   final String subtitle;
   final String category;
+  final String supplier;
   final String sku;
   final double quantity;
   final double maxQuantity;
   final double reorderLevel;
   final String unit;
+  final double unitCost;
   final String imageUrl;
+  final DateTime? updatedAt;
 
-  double get ratio => maxQuantity > 0 ? (quantity / maxQuantity).clamp(0.0, 1.0) : 0.0;
+  double get stockValue => quantity * unitCost;
+  double get ratio =>
+      maxQuantity > 0 ? (quantity / maxQuantity).clamp(0.0, 1.0) : 0.0;
 
   String get stockStatus {
     if (quantity <= 0) return 'Out of Stock';
@@ -492,12 +597,17 @@ class PosInventoryItem {
       name: (json['name'] ?? '').toString(),
       subtitle: (json['subtitle'] ?? '').toString(),
       category: (json['category'] ?? 'Dry Goods').toString(),
+      supplier: (json['supplier'] ?? '').toString(),
       sku: (json['sku'] ?? '').toString(),
       quantity: (json['quantity'] as num?)?.toDouble() ?? 0.0,
       maxQuantity: (json['max_quantity'] as num?)?.toDouble() ?? 50.0,
       reorderLevel: (json['reorder_level'] as num?)?.toDouble() ?? 10.0,
       unit: (json['unit'] ?? 'kg').toString(),
+      unitCost: (json['unit_cost'] as num?)?.toDouble() ?? 0.0,
       imageUrl: (json['image_url'] ?? '').toString(),
+      updatedAt: json['updated_at'] != null
+          ? DateTime.tryParse(json['updated_at'].toString())?.toLocal()
+          : null,
     );
   }
 
@@ -506,21 +616,151 @@ class PosInventoryItem {
         'name': name.trim(),
         'subtitle': subtitle.trim(),
         'category': category.trim(),
+        'supplier': supplier.trim(),
         'sku': sku.trim().toUpperCase(),
         'quantity': quantity,
         'max_quantity': maxQuantity,
         'reorder_level': reorderLevel,
         'unit': unit.trim(),
+        'unit_cost': unitCost,
         'image_url': imageUrl.trim(),
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
       };
+}
+
+class PosCustomerModel {
+  const PosCustomerModel({
+    required this.id,
+    required this.fullName,
+    required this.phone,
+    this.email = '',
+    this.tier = 'New',
+    this.loyaltyPoints = 0,
+    this.pointsRedeemed = 0,
+    this.visitsCount = 0,
+    this.totalSpent = 0,
+    this.preferences = '',
+    this.birthday = '',
+    this.lastVisitAt,
+    this.createdAt,
+  });
+
+  final String id;
+  final String fullName;
+  final String phone;
+  final String email;
+  final String tier;
+  final int loyaltyPoints;
+  final int pointsRedeemed;
+  final int visitsCount;
+  final double totalSpent;
+  final String preferences;
+  final String birthday;
+  final DateTime? lastVisitAt;
+  final DateTime? createdAt;
+
+  double get avgSpend => visitsCount > 0 ? totalSpent / visitsCount : 0;
+
+  String get initials {
+    final parts = fullName
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return 'G';
+    if (parts.length == 1) {
+      return parts.first.substring(0, parts.first.length.clamp(1, 2)).toUpperCase();
+    }
+    return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+  }
+
+  factory PosCustomerModel.fromJson(Map<String, dynamic> json) {
+    return PosCustomerModel(
+      id: (json['id'] ?? '').toString(),
+      fullName: (json['full_name'] ?? 'Guest').toString(),
+      phone: (json['phone'] ?? '').toString(),
+      email: (json['email'] ?? '').toString(),
+      tier: (json['tier'] ?? 'New').toString(),
+      loyaltyPoints: (json['loyalty_points'] as num?)?.toInt() ?? 0,
+      pointsRedeemed: (json['points_redeemed'] as num?)?.toInt() ?? 0,
+      visitsCount: (json['visits_count'] as num?)?.toInt() ?? 0,
+      totalSpent: (json['total_spent'] as num?)?.toDouble() ?? 0.0,
+      preferences: (json['preferences'] ?? '').toString(),
+      birthday: (json['birthday'] ?? '').toString(),
+      lastVisitAt: json['last_visit_at'] != null
+          ? DateTime.tryParse(json['last_visit_at'].toString())?.toLocal()
+          : null,
+      createdAt: json['created_at'] != null
+          ? DateTime.tryParse(json['created_at'].toString())?.toLocal()
+          : null,
+    );
+  }
+
+  Map<String, dynamic> toPayload() => {
+        'id': id,
+        'full_name': fullName.trim(),
+        'phone': phone.trim(),
+        'email': email.trim(),
+        'tier': tier,
+        'loyalty_points': loyaltyPoints,
+        'points_redeemed': pointsRedeemed,
+        'visits_count': visitsCount,
+        'total_spent': totalSpent,
+        'preferences': preferences.trim(),
+        'birthday': birthday.trim(),
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      };
+
+  PosCustomerModel copyWith({
+    String? fullName,
+    String? phone,
+    String? email,
+    String? tier,
+    int? loyaltyPoints,
+    int? pointsRedeemed,
+    int? visitsCount,
+    double? totalSpent,
+    String? preferences,
+    String? birthday,
+  }) =>
+      PosCustomerModel(
+        id: id,
+        fullName: fullName ?? this.fullName,
+        phone: phone ?? this.phone,
+        email: email ?? this.email,
+        tier: tier ?? this.tier,
+        loyaltyPoints: loyaltyPoints ?? this.loyaltyPoints,
+        pointsRedeemed: pointsRedeemed ?? this.pointsRedeemed,
+        visitsCount: visitsCount ?? this.visitsCount,
+        totalSpent: totalSpent ?? this.totalSpent,
+        preferences: preferences ?? this.preferences,
+        birthday: birthday ?? this.birthday,
+        lastVisitAt: lastVisitAt,
+        createdAt: createdAt,
+      );
 }
 
 class PosSettingsModel {
   const PosSettingsModel({
     this.branchName = 'Gurunanak Colony Flagship',
+    this.isOpenForService = true,
+    this.websiteUrl = 'https://vamsi068.github.io/Sri_Tabemashou_Pos/',
+    this.timezone = 'Asia/Kolkata (GMT+5:30)',
+    this.logoUrl = '',
+    this.gstRegistrationNo = '',
+    this.receiptHeader = 'いらっしゃいませ! Thank you for dining with us.',
+    this.receiptPaperSize = '80mm',
+    this.printCopies = 1,
+    this.openingHoursWeekday = '11:00 AM – 10:30 PM',
+    this.openingHoursWeekend = '11:00 AM – 11:30 PM',
+    this.kitchenLastOrder = '10:00 PM',
+    this.openOnHolidays = true,
     this.enableGst = true,
     this.gstRate = 5.0,
+    this.enableServiceCharge = true,
     this.serviceChargeRate = 5.0,
+    this.enablePackagingFee = false,
+    this.takeawayPackagingFee = 20.0,
     this.pricesIncludeTax = false,
     this.acceptCards = true,
     this.acceptUpiQr = true,
@@ -539,9 +779,24 @@ class PosSettingsModel {
   });
 
   final String branchName;
+  final bool isOpenForService;
+  final String websiteUrl;
+  final String timezone;
+  final String logoUrl;
+  final String gstRegistrationNo;
+  final String receiptHeader;
+  final String receiptPaperSize;
+  final int printCopies;
+  final String openingHoursWeekday;
+  final String openingHoursWeekend;
+  final String kitchenLastOrder;
+  final bool openOnHolidays;
   final bool enableGst;
   final double gstRate;
+  final bool enableServiceCharge;
   final double serviceChargeRate;
+  final bool enablePackagingFee;
+  final double takeawayPackagingFee;
   final bool pricesIncludeTax;
   final bool acceptCards;
   final bool acceptUpiQr;
@@ -566,9 +821,32 @@ class PosSettingsModel {
         : const <String>[];
     return PosSettingsModel(
       branchName: (json['branch_name'] ?? 'Gurunanak Colony Flagship').toString(),
+      isOpenForService: (json['is_open_for_service'] as bool?) ?? true,
+      websiteUrl: (json['website_url'] ??
+              'https://vamsi068.github.io/Sri_Tabemashou_Pos/')
+          .toString(),
+      timezone: (json['timezone'] ?? 'Asia/Kolkata (GMT+5:30)').toString(),
+      logoUrl: (json['logo_url'] ?? '').toString().trim(),
+      gstRegistrationNo: (json['gst_registration_no'] ?? '').toString(),
+      receiptHeader: (json['receipt_header'] ??
+              'いらっしゃいませ! Thank you for dining with us.')
+          .toString(),
+      receiptPaperSize: (json['receipt_paper_size'] ?? '80mm').toString(),
+      printCopies: ((json['print_copies'] as num?)?.toInt() ?? 1).clamp(1, 5),
+      openingHoursWeekday:
+          (json['opening_hours_weekday'] ?? '11:00 AM – 10:30 PM').toString(),
+      openingHoursWeekend:
+          (json['opening_hours_weekend'] ?? '11:00 AM – 11:30 PM').toString(),
+      kitchenLastOrder:
+          (json['kitchen_last_order'] ?? '10:00 PM').toString(),
+      openOnHolidays: (json['open_on_holidays'] as bool?) ?? true,
       enableGst: (json['enable_gst'] as bool?) ?? true,
       gstRate: (json['gst_rate'] as num?)?.toDouble() ?? 5.0,
+      enableServiceCharge: (json['enable_service_charge'] as bool?) ?? true,
       serviceChargeRate: (json['service_charge_rate'] as num?)?.toDouble() ?? 5.0,
+      enablePackagingFee: (json['enable_packaging_fee'] as bool?) ?? false,
+      takeawayPackagingFee:
+          (json['takeaway_packaging_fee'] as num?)?.toDouble() ?? 20.0,
       pricesIncludeTax: (json['prices_include_tax'] as bool?) ?? false,
       acceptCards: (json['accept_cards'] as bool?) ?? true,
       acceptUpiQr: (json['accept_upi_qr'] as bool?) ?? true,
@@ -592,9 +870,24 @@ class PosSettingsModel {
   Map<String, dynamic> toPayload() => {
         'id': 'default',
         'branch_name': branchName,
+        'is_open_for_service': isOpenForService,
+        'website_url': websiteUrl.trim(),
+        'timezone': timezone.trim(),
+        'logo_url': logoUrl.trim(),
+        'gst_registration_no': gstRegistrationNo.trim(),
+        'receipt_header': receiptHeader.trim(),
+        'receipt_paper_size': receiptPaperSize,
+        'print_copies': printCopies.clamp(1, 5),
+        'opening_hours_weekday': openingHoursWeekday.trim(),
+        'opening_hours_weekend': openingHoursWeekend.trim(),
+        'kitchen_last_order': kitchenLastOrder.trim(),
+        'open_on_holidays': openOnHolidays,
         'enable_gst': enableGst,
         'gst_rate': gstRate,
+        'enable_service_charge': enableServiceCharge,
         'service_charge_rate': serviceChargeRate,
+        'enable_packaging_fee': enablePackagingFee,
+        'takeaway_packaging_fee': takeawayPackagingFee,
         'prices_include_tax': pricesIncludeTax,
         'accept_cards': acceptCards,
         'accept_upi_qr': acceptUpiQr,
@@ -616,9 +909,24 @@ class PosSettingsModel {
 
   PosSettingsModel copyWith({
     String? branchName,
+    bool? isOpenForService,
+    String? websiteUrl,
+    String? timezone,
+    String? logoUrl,
+    String? gstRegistrationNo,
+    String? receiptHeader,
+    String? receiptPaperSize,
+    int? printCopies,
+    String? openingHoursWeekday,
+    String? openingHoursWeekend,
+    String? kitchenLastOrder,
+    bool? openOnHolidays,
     bool? enableGst,
     double? gstRate,
+    bool? enableServiceCharge,
     double? serviceChargeRate,
+    bool? enablePackagingFee,
+    double? takeawayPackagingFee,
     bool? pricesIncludeTax,
     bool? acceptCards,
     bool? acceptUpiQr,
@@ -637,9 +945,24 @@ class PosSettingsModel {
   }) {
     return PosSettingsModel(
       branchName: branchName ?? this.branchName,
+      isOpenForService: isOpenForService ?? this.isOpenForService,
+      websiteUrl: websiteUrl ?? this.websiteUrl,
+      timezone: timezone ?? this.timezone,
+      logoUrl: logoUrl ?? this.logoUrl,
+      gstRegistrationNo: gstRegistrationNo ?? this.gstRegistrationNo,
+      receiptHeader: receiptHeader ?? this.receiptHeader,
+      receiptPaperSize: receiptPaperSize ?? this.receiptPaperSize,
+      printCopies: printCopies ?? this.printCopies,
+      openingHoursWeekday: openingHoursWeekday ?? this.openingHoursWeekday,
+      openingHoursWeekend: openingHoursWeekend ?? this.openingHoursWeekend,
+      kitchenLastOrder: kitchenLastOrder ?? this.kitchenLastOrder,
+      openOnHolidays: openOnHolidays ?? this.openOnHolidays,
       enableGst: enableGst ?? this.enableGst,
       gstRate: gstRate ?? this.gstRate,
+      enableServiceCharge: enableServiceCharge ?? this.enableServiceCharge,
       serviceChargeRate: serviceChargeRate ?? this.serviceChargeRate,
+      enablePackagingFee: enablePackagingFee ?? this.enablePackagingFee,
+      takeawayPackagingFee: takeawayPackagingFee ?? this.takeawayPackagingFee,
       pricesIncludeTax: pricesIncludeTax ?? this.pricesIncludeTax,
       acceptCards: acceptCards ?? this.acceptCards,
       acceptUpiQr: acceptUpiQr ?? this.acceptUpiQr,

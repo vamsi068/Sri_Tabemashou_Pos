@@ -1,242 +1,601 @@
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import '../models/pos_models.dart';
 import '../state/pos_controller.dart';
 import '../theme/pos_theme.dart';
 import '../widgets/pos_widgets.dart';
 
-class PosReportsPage extends StatelessWidget {
+class PosReportsPage extends StatefulWidget {
   const PosReportsPage({super.key, required this.controller});
 
   final PosController controller;
 
   @override
+  State<PosReportsPage> createState() => _PosReportsPageState();
+}
+
+class _PosReportsPageState extends State<PosReportsPage> {
+  String _period = 'All';
+
+  List<PosOrder> _filteredOrders() {
+    if (widget.controller.hasDateFilter) {
+      return widget.controller.ordersForSelectedDate
+          .where((o) => o.status != 'cancelled')
+          .toList();
+    }
+    final now = DateTime.now();
+    final yesterday = now.subtract(const Duration(days: 1));
+    return widget.controller.orders.where((o) {
+      if (o.status == 'cancelled') return false;
+      if (_period == 'Today') {
+        return o.createdAt.year == now.year &&
+            o.createdAt.month == now.month &&
+            o.createdAt.day == now.day;
+      }
+      if (_period == 'Yesterday') {
+        return o.createdAt.year == yesterday.year &&
+            o.createdAt.month == yesterday.month &&
+            o.createdAt.day == yesterday.day;
+      }
+      if (_period == 'Last 7 Days') {
+        return o.createdAt.isAfter(now.subtract(const Duration(days: 7)));
+      }
+      if (_period == 'This Month') {
+        return o.createdAt.year == now.year && o.createdAt.month == now.month;
+      }
+      return true;
+    }).toList();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final isNarrow = MediaQuery.sizeOf(context).width < 1060;
+    final c = widget.controller;
+    final orders = _filteredOrders();
+    final isNarrow = MediaQuery.sizeOf(context).width < 1080;
+
+    final grossSales = orders.fold<double>(0, (s, o) => s + o.totalAmount);
+    final taxCollected = orders.fold<double>(0, (s, o) => s + o.taxAmount);
+    final serviceCollected =
+        orders.fold<double>(0, (s, o) => s + o.serviceCharge);
+    final netSales = (grossSales - taxCollected).clamp(0.0, double.infinity);
+    final avgVal = orders.isEmpty ? 0.0 : grossSales / orders.length;
+
+    final paymentTotals = <String, double>{};
     final categoryTotals = <String, double>{};
     final itemCounts = <String, int>{};
     final itemRevenue = <String, double>{};
-    final hourlyBuckets = List<double>.filled(7, 0);
+    final hourlyRevenue = List<double>.filled(7, 0);
 
-    for (final o in controller.orders) {
-      if (o.status == 'cancelled') continue;
-      hourlyBuckets[((o.createdAt.hour - 11) ~/ 2).clamp(0, 6)] += o.totalAmount;
+    for (final o in orders) {
+      final slot = ((o.createdAt.hour - 11) ~/ 2).clamp(0, 6);
+      hourlyRevenue[slot] += o.totalAmount;
+
+      final pm = o.paymentMethod.trim().isEmpty ? 'Other' : o.paymentMethod;
+      paymentTotals[pm] = (paymentTotals[pm] ?? 0) + o.totalAmount;
+
       for (final item in o.items) {
         itemCounts[item.name] = (itemCounts[item.name] ?? 0) + item.qty;
         itemRevenue[item.name] = (itemRevenue[item.name] ?? 0) + item.lineTotal;
-        final menu = controller.menuItems.where((m) => m.name == item.name).firstOrNull;
+        final menu =
+            c.menuItems.where((m) => m.name == item.name).firstOrNull;
         final cat = menu?.category ?? 'Menu';
         categoryTotals[cat] = (categoryTotals[cat] ?? 0) + item.lineTotal;
       }
     }
 
-    final palette = [PosColors.emerald, PosColors.gold, const Color(0xFF6FA07A), const Color(0xFFB97D4B)];
-    final sortedCats = categoryTotals.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
-    final topCategory = sortedCats.isNotEmpty ? sortedCats.first.key : 'All Dishes';
-    final donutSlices = <({String label, double value, Color color})>[
-      for (var i = 0; i < sortedCats.take(4).length; i++)
-        (label: sortedCats[i].key, value: sortedCats[i].value, color: palette[i % palette.length]),
+    final taxSlices = <({String label, double value, Color color})>[
+      if (netSales > 0)
+        (label: 'Net Sales', value: netSales, color: PosColors.emerald),
+      if (taxCollected > 0)
+        (
+          label: 'GST (${c.settings.gstRate.toStringAsFixed(0)}%)',
+          value: taxCollected,
+          color: PosColors.gold,
+        ),
+      if (serviceCollected > 0)
+        (
+          label: 'Service Charge',
+          value: serviceCollected,
+          color: PosColors.dangerText,
+        ),
     ];
 
-    final sortedItems = itemRevenue.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
-    final inStock = controller.inventory.where((i) => i.stockStatus == 'In Stock').length;
-    final lowStock = controller.inventory.where((i) => i.stockStatus == 'Low Stock' || i.stockStatus == 'Critical').length;
-    final outStock = controller.inventory.where((i) => i.stockStatus == 'Out of Stock').length;
+    final sortedItems = itemRevenue.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final sortedCats = categoryTotals.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final sortedPayments = paymentTotals.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.fromLTRB(24, 10, 24, 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          LayoutBuilder(builder: (context, c) {
-            final cols = c.maxWidth < 720 ? 1 : (c.maxWidth < 1100 ? 2 : 4);
-            final w = (c.maxWidth - (cols - 1) * 16) / cols;
+          // Period Tabs matching Image 7 (Reports)
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: ['Today', 'Yesterday', 'Last 7 Days', 'This Month', 'All']
+                .map((p) {
+              final sel = _period == p;
+              return InkWell(
+                onTap: () => setState(() => _period = p),
+                borderRadius: BorderRadius.circular(999),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: sel ? PosColors.emerald : PosColors.surface,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                        color: sel ? PosColors.emerald : PosColors.border),
+                  ),
+                  child: Text(p,
+                      style: PosText.body(12,
+                          color: sel ? Colors.white : PosColors.ink,
+                          weight: FontWeight.w600)),
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 14),
+          // 4 KPI Cards matching Reports mockup (teal, coral, gold, indigo-teal medallions)
+          LayoutBuilder(builder: (context, box) {
+            final cols =
+                box.maxWidth < 640 ? 1 : (box.maxWidth < 1080 ? 2 : 4);
+            final w = (box.maxWidth - (cols - 1) * 14) / cols;
             return Wrap(
-              spacing: 16,
-              runSpacing: 16,
+              spacing: 14,
+              runSpacing: 14,
               children: [
-                SizedBox(width: w, child: PosKpiCard(icon: Icons.currency_rupee_rounded, label: 'Total Sales', value: '₹${controller.totalSales.toStringAsFixed(0)}', subtext: 'Web + POS Combined')),
-                SizedBox(width: w, child: PosKpiCard(icon: Icons.receipt_outlined, label: 'Total Orders', value: '${controller.orders.length}', subtext: '${controller.webOrders.length} from Web Storefront')),
-                SizedBox(width: w, child: PosKpiCard(icon: Icons.analytics_outlined, label: 'Avg. Bill', value: '₹${controller.avgOrderValue.toStringAsFixed(0)}', subtext: 'Per settled order')),
-                SizedBox(width: w, child: PosKpiCard(icon: Icons.workspace_premium_outlined, label: 'Top Category', value: topCategory, subtext: 'Leading revenue driver')),
+                SizedBox(
+                  width: w,
+                  child: PosKpiCard(
+                    icon: Icons.currency_rupee_rounded,
+                    label: 'Gross Sales',
+                    value: '₹${grossSales.toStringAsFixed(0)}',
+                    badgeText: _period,
+                    subtext: 'live sales',
+                    accentColor: PosColors.emerald,
+                  ),
+                ),
+                SizedBox(
+                  width: w,
+                  child: PosKpiCard(
+                    icon: Icons.receipt_outlined,
+                    label: 'Net Sales',
+                    value: '₹${netSales.toStringAsFixed(0)}',
+                    subtext: 'excluding GST',
+                    accentColor: const Color(0xFFE05A47),
+                  ),
+                ),
+                SizedBox(
+                  width: w,
+                  child: PosKpiCard(
+                    icon: Icons.trending_up_rounded,
+                    label: 'Total Orders',
+                    value: '${orders.length}',
+                    subtext: 'Avg ₹${avgVal.toStringAsFixed(0)} / order',
+                    accentColor: const Color(0xFFD69A2D),
+                  ),
+                ),
+                SizedBox(
+                  width: w,
+                  child: PosKpiCard(
+                    icon: Icons.account_balance_outlined,
+                    label: 'GST Collected',
+                    value: '₹${taxCollected.toStringAsFixed(0)}',
+                    subtext:
+                        'GST + ₹${serviceCollected.toStringAsFixed(0)} service',
+                    accentColor: const Color(0xFF5D6FB0),
+                  ),
+                ),
               ],
             );
           }),
-          const SizedBox(height: 18),
-          if (isNarrow) ...[
-            _hourlyCard(hourlyBuckets),
-            const SizedBox(height: 16),
-            _donutCard(donutSlices),
-          ] else
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(flex: 7, child: _hourlyCard(hourlyBuckets)),
-                const SizedBox(width: 18),
-                Expanded(flex: 4, child: _donutCard(donutSlices)),
-              ],
-            ),
-          const SizedBox(height: 18),
-          if (isNarrow) ...[
-            _topItemsCard(sortedItems, itemCounts),
-            const SizedBox(height: 16),
-            _inventorySummaryCard(inStock, lowStock, outStock),
-            const SizedBox(height: 16),
-            _peakHoursCard(hourlyBuckets),
-          ] else
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(child: _topItemsCard(sortedItems, itemCounts)),
-                const SizedBox(width: 16),
-                Expanded(child: _inventorySummaryCard(inStock, lowStock, outStock)),
-                const SizedBox(width: 16),
-                Expanded(child: _peakHoursCard(hourlyBuckets)),
-              ],
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _hourlyCard(List<double> hourly) {
-    final values = hourly.every((v) => v == 0) ? const [1200.0, 2600.0, 3100.0, 2400.0, 5800.0, 4200.0, 2100.0] : hourly;
-    return PosCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Hourly Sales', style: PosText.display(20, color: PosColors.emerald)),
-          Text('Revenue distribution from 11 AM to 11 PM', style: PosText.body(12, color: PosColors.muted)),
           const SizedBox(height: 16),
-          PosAreaChart(values: values, labels: const ['11 AM', '1 PM', '3 PM', '5 PM', '7 PM', '9 PM', '11 PM'], height: 210),
+          if (isNarrow) ...[
+            _salesPerformanceCard(hourlyRevenue),
+            const SizedBox(height: 16),
+            _gstTaxSummaryCard(taxSlices, grossSales, taxCollected),
+          ] else
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(flex: 7, child: _salesPerformanceCard(hourlyRevenue)),
+                const SizedBox(width: 16),
+                Expanded(
+                  flex: 5,
+                  child: _gstTaxSummaryCard(taxSlices, grossSales, taxCollected),
+                ),
+              ],
+            ),
+          const SizedBox(height: 16),
+          if (isNarrow) ...[
+            _topSellingCard(sortedItems, itemCounts, c),
+            const SizedBox(height: 16),
+            _salesByCategoryCard(sortedCats, grossSales),
+            const SizedBox(height: 16),
+            _paymentMethodsCard(sortedPayments, grossSales, orders.length),
+          ] else
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: _topSellingCard(sortedItems, itemCounts, c)),
+                const SizedBox(width: 16),
+                Expanded(child: _salesByCategoryCard(sortedCats, grossSales)),
+                const SizedBox(width: 16),
+                Expanded(
+                  child:
+                      _paymentMethodsCard(sortedPayments, grossSales, orders.length),
+                ),
+              ],
+            ),
         ],
       ),
     );
   }
 
-  Widget _donutCard(List<({String label, double value, Color color})> slices) {
-    final effective = slices.isNotEmpty
-        ? slices
-        : const [
-            (label: 'Burger & Pizza', value: 45.0, color: PosColors.emerald),
-            (label: 'Indo-Chinese', value: 30.0, color: PosColors.gold),
-            (label: 'Shakes & Drinks', value: 25.0, color: Color(0xFF6FA07A)),
-          ];
-    return PosCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Sales by Category', style: PosText.display(20, color: PosColors.emerald)),
-          Text('Revenue share', style: PosText.body(12, color: PosColors.muted)),
-          const SizedBox(height: 14),
-          Center(child: PosDonutChart(slices: effective, centerTitle: '₹${controller.totalSales.toStringAsFixed(0)}', centerSubtitle: 'Total Sales')),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 14,
-            runSpacing: 6,
-            children: effective.map((s) => Row(mainAxisSize: MainAxisSize.min, children: [
-                  Container(width: 9, height: 9, decoration: BoxDecoration(shape: BoxShape.circle, color: s.color)),
-                  const SizedBox(width: 6),
-                  Text(s.label, style: PosText.body(11.5, color: PosColors.ink, weight: FontWeight.w600)),
-                ])).toList(),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _topItemsCard(List<MapEntry<String, double>> sorted, Map<String, int> counts) => PosCard(
+  Widget _salesPerformanceCard(List<double> hourly) => PosCard(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Top Items', style: PosText.display(19, color: PosColors.emerald)),
-            Text('Best sellers across Web & POS', style: PosText.body(12, color: PosColors.muted)),
-            const SizedBox(height: 12),
-            if (sorted.isEmpty)
-              Text('Orders will populate top-selling dishes automatically.', style: PosText.body(12.5, color: PosColors.muted))
-            else
-              for (var i = 0; i < sorted.take(5).length; i++)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(child: Text('${i + 1}. ${sorted[i].key} (${counts[sorted[i].key] ?? 0} sold)', maxLines: 1, overflow: TextOverflow.ellipsis, style: PosText.body(12.5, color: PosColors.ink, weight: FontWeight.w600))),
-                      Text('₹${sorted[i].value.toStringAsFixed(0)}', style: PosText.body(12.5, color: PosColors.emerald, weight: FontWeight.w700)),
-                    ],
-                  ),
+            Text('Sales Performance',
+                style: PosText.display(18, color: PosColors.ink)),
+            Text('Hourly revenue • $_period (live from Supabase)',
+                style: PosText.body(11.5, color: PosColors.muted)),
+            const SizedBox(height: 16),
+            if (hourly.every((v) => v == 0))
+              SizedBox(
+                height: 205,
+                child: Center(
+                  child: Text('No sales recorded in this period yet.',
+                      style: PosText.body(12.5, color: PosColors.muted)),
                 ),
+              )
+            else
+              PosAreaChart(
+                values: hourly,
+                labels: const [
+                  '11 AM', '1 PM', '3 PM', '5 PM', '7 PM', '9 PM', '11 PM'
+                ],
+                height: 205,
+              ),
           ],
         ),
       );
 
-  Widget _inventorySummaryCard(int inStock, int lowStock, int outStock) => PosCard(
+  Widget _gstTaxSummaryCard(
+    List<({String label, double value, Color color})> slices,
+    double grossSales,
+    double taxCollected,
+  ) =>
+      PosCard(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Inventory Status', style: PosText.display(19, color: PosColors.emerald)),
-            Text('Live stock overview', style: PosText.body(12, color: PosColors.muted)),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(color: PosColors.sidebarDeep, borderRadius: BorderRadius.circular(14)),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
+            Text('GST & Tax Summary',
+                style: PosText.display(18, color: PosColors.ink)),
+            Text('GST / Service Charge breakdown',
+                style: PosText.body(11.5, color: PosColors.muted)),
+            const SizedBox(height: 16),
+            if (slices.isEmpty)
+              SizedBox(
+                height: 185,
+                child: Center(
+                  child: Text('Tax summary populates once orders are placed.',
+                      style: PosText.body(12.5, color: PosColors.muted)),
+                ),
+              )
+            else
+              Row(
                 children: [
-                  _stat('SKUs', '${controller.inventory.length}', Colors.white),
-                  _stat('In Stock', '$inStock', const Color(0xFF7BE09B)),
-                  _stat('Low', '$lowStock', PosColors.goldLight),
-                  _stat('Out', '$outStock', const Color(0xFFFF8E88)),
+                  PosDonutChart(
+                    slices: slices,
+                    centerTitle: '₹${grossSales.toStringAsFixed(0)}',
+                    centerSubtitle: 'Gross Sales',
+                    size: 155,
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final s in slices)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Row(
+                              children: [
+                                Container(
+                                    width: 8,
+                                    height: 8,
+                                    decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: s.color)),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(s.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: PosText.body(12,
+                                          color: PosColors.ink,
+                                          weight: FontWeight.w500)),
+                                ),
+                                Text('₹${s.value.toStringAsFixed(0)}',
+                                    style: PosText.body(12,
+                                        color: PosColors.ink,
+                                        weight: FontWeight.w700)),
+                              ],
+                            ),
+                          ),
+                        const SizedBox(height: 6),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: PosColors.warningBg,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Tax collected ($_period)',
+                                  style: PosText.body(10.5,
+                                      color: PosColors.goldDark)),
+                              Text('₹${taxCollected.toStringAsFixed(2)}',
+                                  style: PosText.display(16,
+                                      color: PosColors.ink)),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
-            ),
           ],
         ),
       );
 
-  Widget _stat(String k, String v, Color c) => Column(
-        children: [
-          Text(k, style: PosText.body(10.5, color: const Color(0xFFCBD5C0))),
-          const SizedBox(height: 3),
-          Text(v, style: PosText.display(20, color: c, weight: FontWeight.w600)),
-        ],
-      );
-
-  Widget _peakHoursCard(List<double> hourly) {
-    final values = hourly.every((v) => v == 0) ? const [30.0, 48.0, 52.0, 68.0, 95.0, 74.0, 44.0] : hourly;
-    final maxV = values.reduce(math.max).clamp(1.0, double.infinity);
-    const labels = ['11a', '1p', '3p', '5p', '7p', '9p', '11p'];
-
+  Widget _topSellingCard(
+    List<MapEntry<String, double>> sorted,
+    Map<String, int> counts,
+    PosController c,
+  ) {
+    final maxV =
+        sorted.isEmpty ? 1.0 : sorted.first.value.clamp(1.0, double.infinity);
     return PosCard(
-      color: PosColors.sidebarDeep,
-      borderColor: PosColors.gold.withValues(alpha: 0.4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Peak Hours', style: PosText.display(19, color: Colors.white)),
-          Text('Busiest kitchen slots', style: PosText.body(12, color: const Color(0xFFCBD5C0))),
-          const SizedBox(height: 18),
-          SizedBox(
-            height: 110,
+          Text('Top Selling Items',
+              style: PosText.display(17, color: PosColors.ink)),
+          Text('By revenue • $_period',
+              style: PosText.body(11, color: PosColors.muted)),
+          const SizedBox(height: 12),
+          if (sorted.isEmpty)
+            Text('No item sales yet.',
+                style: PosText.body(12, color: PosColors.muted))
+          else
+            for (var i = 0; i < sorted.take(5).length; i++)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 11,
+                      backgroundColor:
+                          i == 0 ? PosColors.gold : PosColors.surfaceWarm,
+                      child: Text('${i + 1}',
+                          style: PosText.body(10.5,
+                              color: i == 0 ? Colors.white : PosColors.ink,
+                              weight: FontWeight.w700)),
+                    ),
+                    const SizedBox(width: 8),
+                    PosDishThumb(
+                      url: c.menuItems
+                              .where((m) => m.name == sorted[i].key)
+                              .firstOrNull
+                              ?.imageUrl ??
+                          '',
+                      width: 34,
+                      height: 34,
+                      radius: 8,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Text(sorted[i].key,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: PosText.body(12,
+                                        color: PosColors.ink,
+                                        weight: FontWeight.w600)),
+                              ),
+                              Text('₹${sorted[i].value.toStringAsFixed(0)}',
+                                  style: PosText.body(12,
+                                      color: PosColors.ink,
+                                      weight: FontWeight.w700)),
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(999),
+                            child: LinearProgressIndicator(
+                              value: (sorted[i].value / maxV).clamp(0.08, 1.0),
+                              minHeight: 4,
+                              backgroundColor: PosColors.borderLight,
+                              color: PosColors.emerald,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+
+  Widget _salesByCategoryCard(
+    List<MapEntry<String, double>> sorted,
+    double total,
+  ) {
+    const colors = [
+      PosColors.emerald,
+      PosColors.dangerText,
+      PosColors.gold,
+      PosColors.sakuraAccent,
+      PosColors.sidebarDeep,
+    ];
+    return PosCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Sales by Category',
+              style: PosText.display(17, color: PosColors.ink)),
+          Text('Share of revenue',
+              style: PosText.body(11, color: PosColors.muted)),
+          const SizedBox(height: 14),
+          if (sorted.isEmpty)
+            Text('No category revenue yet.',
+                style: PosText.body(12, color: PosColors.muted))
+          else
+            for (var i = 0; i < sorted.take(5).length; i++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Column(
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(sorted[i].key,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PosText.body(12,
+                                  color: PosColors.ink,
+                                  weight: FontWeight.w600)),
+                        ),
+                        Text(
+                          '${total > 0 ? ((sorted[i].value / total) * 100).round() : 0}%  •  ₹${sorted[i].value.toStringAsFixed(0)}',
+                          style: PosText.body(11.5,
+                              color: PosColors.body, weight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        value: total > 0
+                            ? (sorted[i].value / total).clamp(0.05, 1.0)
+                            : 0,
+                        minHeight: 7,
+                        backgroundColor: PosColors.borderLight,
+                        color: colors[i % colors.length],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+
+  Widget _paymentMethodsCard(
+    List<MapEntry<String, double>> sorted,
+    double total,
+    int txCount,
+  ) {
+    const colors = [
+      PosColors.emerald,
+      PosColors.gold,
+      PosColors.dangerText,
+      PosColors.neutralText,
+    ];
+    return PosCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Payment Methods',
+              style: PosText.display(17, color: PosColors.ink)),
+          Text('$_period • ₹${total.toStringAsFixed(0)}',
+              style: PosText.body(11, color: PosColors.muted)),
+          const SizedBox(height: 14),
+          if (sorted.isEmpty)
+            Text('No payment transactions yet.',
+                style: PosText.body(12, color: PosColors.muted))
+          else
+            for (var i = 0; i < sorted.take(4).length; i++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Column(
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(sorted[i].key,
+                            style: PosText.body(12.5,
+                                color: PosColors.ink, weight: FontWeight.w600)),
+                        Text(
+                          '₹${sorted[i].value.toStringAsFixed(0)} • ${total > 0 ? ((sorted[i].value / total) * 100).round() : 0}%',
+                          style: PosText.body(11.5,
+                              color: PosColors.body, weight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        value: total > 0
+                            ? (sorted[i].value / total).clamp(0.05, 1.0)
+                            : 0,
+                        minHeight: 6,
+                        backgroundColor: PosColors.borderLight,
+                        color: colors[i % colors.length],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          const SizedBox(height: 10),
+          PosIllustratedBanner(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            radius: 11,
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                for (var i = 0; i < values.length; i++)
-                  Column(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      Container(
-                        width: 18,
-                        height: (values[i] / maxV * 82).clamp(10.0, 82.0),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(5),
-                          gradient: const LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [PosColors.goldLight, PosColors.goldDark]),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(labels[i], style: PosText.body(10, color: const Color(0xFFCBD5C0))),
-                    ],
-                  ),
+                Text('Total Transactions',
+                    style: PosText.body(11.5,
+                        color: PosColors.goldLight, weight: FontWeight.w600)),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('$txCount',
+                        style: PosText.display(18, color: Colors.white)),
+                    const SizedBox(width: 8),
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: const BoxDecoration(
+                          shape: BoxShape.circle, color: Color(0xFF4ADE80)),
+                    ),
+                    const SizedBox(width: 4),
+                    Text('Live',
+                        style: PosText.body(10.5,
+                            color: Colors.white.withValues(alpha: 0.85))),
+                  ],
+                ),
               ],
             ),
           ),

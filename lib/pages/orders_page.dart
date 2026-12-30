@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/pos_models.dart';
+import '../services/pos_printer_service.dart';
 import '../state/pos_controller.dart';
 import '../theme/pos_theme.dart';
 import '../widgets/pos_widgets.dart';
@@ -9,52 +10,80 @@ class PosOrdersPage extends StatefulWidget {
     super.key,
     required this.controller,
     required this.searchQuery,
+    this.onNewOrder,
   });
 
   final PosController controller;
   final String searchQuery;
+  final VoidCallback? onNewOrder;
 
   @override
   State<PosOrdersPage> createState() => _PosOrdersPageState();
 }
 
 class _PosOrdersPageState extends State<PosOrdersPage> {
-  String _filter = 'All Orders';
+  String _statusFilter = 'All';
   String? _selectedOrderId;
-  String _paymentMethod = 'Cash';
-  final _receivedCtrl = TextEditingController();
-  bool _updating = false;
+  bool _printing = false;
 
-  @override
-  void dispose() {
-    _receivedCtrl.dispose();
-    super.dispose();
+  String _relativeTime(DateTime dt) {
+    final mins = DateTime.now().difference(dt).inMinutes;
+    if (mins < 1) return 'just now';
+    if (mins < 60) return '$mins min ago';
+    return '${mins ~/ 60} hr ago';
   }
 
-  String _formatTime(DateTime dt) {
-    final h = dt.hour > 12 ? dt.hour - 12 : (dt.hour == 0 ? 12 : dt.hour);
-    final m = dt.minute.toString().padLeft(2, '0');
-    return '$h:$m ${dt.hour >= 12 ? 'PM' : 'AM'}';
+  String _cleanTable(String raw) {
+    final t = raw.trim();
+    if (t.isEmpty) return '';
+    return t.toUpperCase().startsWith('T') ? t.toUpperCase() : 'T$t';
   }
 
-  Future<void> _updateOrder(
-    PosOrder order, {
-    required String nextStatus,
-    String? paymentMethod,
-    String? paymentStatus,
-  }) async {
-    setState(() => _updating = true);
+  Future<void> _printCustomerBill(PosOrder order) async {
+    setState(() => _printing = true);
     try {
-      await widget.controller.advanceOrderStatus(
-        order,
-        nextStatus,
-        paymentMethod: paymentMethod,
-        paymentStatus: paymentStatus,
+      final c = widget.controller;
+      final printData = PosPrintBillData(
+        brandName: c.profile.brandName,
+        address: c.profile.address,
+        phone: c.profile.phonePrimary,
+        gstin: c.settings.gstRegistrationNo,
+        receiptHeader: c.settings.receiptHeader,
+        paperSize: c.settings.receiptPaperSize,
+        copies: c.settings.printCopies,
+        orderNumber: order.orderNumber,
+        orderType: order.orderType,
+        tableLabel: order.tableLabel,
+        guestCount: 2,
+        customerName: order.customerName,
+        customerPhone: order.customerPhone,
+        notes: order.notes,
+        paymentMethod: order.paymentMethod,
+        isPaid: order.paymentStatus == 'paid',
+        createdAt: order.createdAt,
+        items: order.items
+            .map((i) => PosPrintLineItem(
+                  name: i.name,
+                  qty: i.qty,
+                  unitPrice: i.unitPrice,
+                  lineTotal: i.lineTotal,
+                ))
+            .toList(),
+        subtotal: order.subtotalAmount,
+        serviceCharge: order.serviceCharge,
+        packagingFee: 0,
+        taxAmount: order.taxAmount,
+        discountAmount: order.discountAmount,
+        grandTotal: order.totalAmount,
+        cashierName: c.session?.displayName ?? 'Admin',
+        gstRate: c.settings.gstRate,
+        serviceChargeRate: c.settings.serviceChargeRate,
       );
+      final res = await PosPrinterService.printCustomerBillOnly(printData);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Order ${order.orderNumber} updated to ${nextStatus.toUpperCase()}'),
+          content: Text(res.message),
           backgroundColor: PosColors.emerald,
           behavior: SnackBarBehavior.floating,
         ),
@@ -62,22 +91,46 @@ class _PosOrdersPageState extends State<PosOrdersPage> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.toString()), backgroundColor: PosColors.dangerText),
+        SnackBar(
+          content: Text(e.toString()),
+          backgroundColor: PosColors.dangerText,
+          behavior: SnackBarBehavior.floating,
+        ),
       );
     } finally {
-      if (mounted) setState(() => _updating = false);
+      if (mounted) setState(() => _printing = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final c = widget.controller;
+    // Show ONLY orders billed / processed through the POS page
+    // (Store POS orders + Web orders after being loaded & paid in POS;
+    // raw unpaid website orders stay in Bell Notifications until accepted in POS!)
+    final all = c.ordersForSelectedDate
+        .where((o) =>
+            !o.isWebOrder ||
+            o.paymentStatus == 'paid' ||
+            o.status == 'cancelled' ||
+            o.status == 'rejected')
+        .toList();
     final q = widget.searchQuery.trim().toLowerCase();
-    final filtered = widget.controller.orders.where((o) {
-      final tabOk = switch (_filter) {
-        'Web Orders' => o.isWebOrder,
-        'Dine-In' => o.orderType == 'Dine-In',
-        'Takeaway' => o.orderType == 'Takeaway',
-        'Delivery' => o.orderType == 'Delivery',
+
+    final webOrdersList = all.where((o) => o.isWebOrder).toList();
+    final storeOrdersList = all.where((o) => !o.isWebOrder).toList();
+    final rejectedList = all
+        .where((o) => o.status == 'cancelled' || o.status == 'rejected')
+        .toList();
+    final ordersValue = all
+        .where((o) => o.status != 'cancelled' && o.status != 'rejected')
+        .fold<double>(0, (s, o) => s + o.totalAmount);
+
+    final filtered = all.where((o) {
+      final statusOk = switch (_statusFilter) {
+        'Web' => o.isWebOrder,
+        'Store' => !o.isWebOrder,
+        'Rejected' => o.status == 'cancelled' || o.status == 'rejected',
         _ => true,
       };
       final qOk = q.isEmpty ||
@@ -85,162 +138,431 @@ class _PosOrdersPageState extends State<PosOrdersPage> {
           o.customerName.toLowerCase().contains(q) ||
           o.customerPhone.toLowerCase().contains(q) ||
           o.items.any((i) => i.name.toLowerCase().contains(q));
-      return tabOk && qOk;
+      return statusOk && qOk;
     }).toList();
 
-    final selected = filtered.where((o) => o.id == _selectedOrderId).firstOrNull ??
-        (filtered.isNotEmpty ? filtered.first : null);
-    final isCompact = MediaQuery.sizeOf(context).width < 1080;
+    final selected =
+        filtered.where((o) => o.id == _selectedOrderId).firstOrNull ??
+            (filtered.isNotEmpty ? filtered.first : null);
+    final isCompact = MediaQuery.sizeOf(context).width < 1120;
 
-    return Padding(
-      padding: const EdgeInsets.all(22),
-      child: isCompact
-          ? SingleChildScrollView(
-              child: Column(
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(24, 10, 24, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Filter Strip: All Orders, Web Orders, Store Orders + New Order button
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
-                  _buildOrdersList(filtered, selected),
-                  if (selected != null) ...[
-                    const SizedBox(height: 18),
-                    _buildOrderDetailAndPayment(selected),
-                  ],
+                  _pill('All', 'All Orders', all.length),
+                  _pill('Web', 'Web Orders', webOrdersList.length),
+                  _pill('Store', 'Store Orders', storeOrdersList.length),
                 ],
               ),
-            )
-          : Row(
+              if (widget.onNewOrder != null)
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: PosColors.emerald,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 11),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(999)),
+                  ),
+                  onPressed: widget.onNewOrder,
+                  icon: const Icon(Icons.add_rounded, size: 17),
+                  label: const Text('New Order',
+                      style: TextStyle(fontWeight: FontWeight.w600)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          // 4 KPI Cards: Total Orders, Orders Value, Web Orders, Rejected Orders
+          LayoutBuilder(builder: (context, box) {
+            final cols =
+                box.maxWidth < 640 ? 1 : (box.maxWidth < 1080 ? 2 : 4);
+            final w = (box.maxWidth - (cols - 1) * 14) / cols;
+            return Wrap(
+              spacing: 14,
+              runSpacing: 14,
+              children: [
+                SizedBox(
+                  width: w,
+                  child: InkWell(
+                    onTap: () => setState(() => _statusFilter = 'All'),
+                    borderRadius: BorderRadius.circular(16),
+                    child: PosKpiCard(
+                      icon: Icons.receipt_long_outlined,
+                      label: 'Total Orders',
+                      value: '${all.length}',
+                      badgeText: '${storeOrdersList.length} store',
+                      subtext: '${webOrdersList.length} web',
+                      accentColor: const Color(0xFFE05A47),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: w,
+                  child: PosKpiCard(
+                    icon: Icons.currency_rupee_rounded,
+                    label: 'Orders Value',
+                    value: '₹${ordersValue.toStringAsFixed(0)}',
+                    badgeText: c.hasDateFilter ? 'Date' : 'Live',
+                    subtext: c.hasDateFilter ? 'selected date' : 'POS billed',
+                    accentColor: PosColors.emerald,
+                  ),
+                ),
+                SizedBox(
+                  width: w,
+                  child: InkWell(
+                    onTap: () => setState(() => _statusFilter = 'Web'),
+                    borderRadius: BorderRadius.circular(16),
+                    child: PosKpiCard(
+                      icon: Icons.language_rounded,
+                      label: 'Web Orders',
+                      value: '${webOrdersList.length}',
+                      badgeText: 'Website',
+                      subtext: 'billed in POS',
+                      accentColor: const Color(0xFF196791),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: w,
+                  child: InkWell(
+                    onTap: () => setState(() => _statusFilter =
+                        _statusFilter == 'Rejected' ? 'All' : 'Rejected'),
+                    borderRadius: BorderRadius.circular(16),
+                    child: PosKpiCard(
+                      icon: Icons.cancel_outlined,
+                      label: 'Rejected Orders',
+                      value: '${rejectedList.length}',
+                      badgePositive: false,
+                      subtext: _statusFilter == 'Rejected'
+                          ? 'showing rejected (tap to clear)'
+                          : 'cancelled / rejected',
+                      accentColor: const Color(0xFFD6453A),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          }),
+          const SizedBox(height: 16),
+          if (isCompact) ...[
+            _buildLiveOrdersCard(filtered, selected),
+            if (selected != null) ...[
+              const SizedBox(height: 16),
+              _buildOrderDetailsCard(selected),
+            ],
+          ] else
+            Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(flex: 7, child: _buildOrdersList(filtered, selected)),
-                const SizedBox(width: 20),
+                Expanded(
+                    flex: 8, child: _buildLiveOrdersCard(filtered, selected)),
+                const SizedBox(width: 16),
                 SizedBox(
-                  width: 390,
+                  width: 345,
                   child: selected != null
-                      ? _buildOrderDetailAndPayment(selected)
+                      ? _buildOrderDetailsCard(selected)
                       : PosCard(
-                          padding: const EdgeInsets.all(32),
+                          padding: const EdgeInsets.all(28),
                           child: Center(
-                            child: Text('Select an order to inspect customer details & settle payment.', style: PosText.body(13, color: PosColors.muted)),
+                            child: Text('Select an order to inspect details.',
+                                style:
+                                    PosText.body(12.5, color: PosColors.muted)),
                           ),
                         ),
                 ),
               ],
             ),
+        ],
+      ),
     );
   }
 
-  Widget _buildOrdersList(List<PosOrder> orders, PosOrder? selected) {
-    const filters = ['All Orders', 'Web Orders', 'Dine-In', 'Takeaway', 'Delivery'];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: filters.map((f) {
-            final active = _filter == f;
-            return ChoiceChip(
-              label: Text(f == 'Web Orders' ? 'Web Orders (${widget.controller.webOrders.length})' : f),
-              selected: active,
-              selectedColor: PosColors.emerald,
-              backgroundColor: PosColors.surface,
-              side: const BorderSide(color: PosColors.border),
-              labelStyle: PosText.body(12.5, color: active ? Colors.white : PosColors.ink, weight: FontWeight.w600),
-              onSelected: (_) => setState(() => _filter = f),
-            );
-          }).toList(),
+  Widget _pill(String key, String label, int count) {
+    final active = _statusFilter == key;
+    final dotColor = switch (key) {
+      'Web' => PosColors.infoText,
+      'Store' => PosColors.emerald,
+      'Rejected' => PosColors.dangerText,
+      _ => null,
+    };
+    return InkWell(
+      onTap: () => setState(() => _statusFilter = key),
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+        decoration: BoxDecoration(
+          color: active
+              ? PosColors.sidebarDeep
+              : PosColors.surface.withValues(alpha: 0.94),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: active ? PosColors.sidebarDeep : PosColors.border,
+          ),
         ),
-        const SizedBox(height: 16),
-        if (orders.isEmpty)
-          PosCard(
-            padding: const EdgeInsets.all(42),
-            child: Center(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (dotColor != null && !active) ...[
+              Container(
+                width: 7,
+                height: 7,
+                decoration:
+                    BoxDecoration(shape: BoxShape.circle, color: dotColor),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Text(
+              label,
+              style: PosText.body(12,
+                  color: active ? Colors.white : PosColors.ink,
+                  weight: FontWeight.w600),
+            ),
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(
+                color: active
+                    ? Colors.white.withValues(alpha: 0.22)
+                    : PosColors.surfaceWarm,
+                borderRadius: BorderRadius.circular(999),
+              ),
               child: Text(
-                'No orders in this category yet.\nCustomer orders placed on your Sri Tabemashou Web Storefront stream in live here!',
-                style: PosText.body(13.5, color: PosColors.muted),
-                textAlign: TextAlign.center,
+                '$count',
+                style: PosText.body(10.5,
+                    color: active ? Colors.white : PosColors.body,
+                    weight: FontWeight.w700),
               ),
             ),
-          )
-        else
-          Column(
-            children: orders.map((o) {
-              final isSelected = selected?.id == o.id;
-              final itemSummary = o.items.map((i) => '${i.qty}× ${i.name}').take(3).join(' • ');
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: InkWell(
-                  onTap: () => setState(() {
-                    _selectedOrderId = o.id;
-                    _receivedCtrl.text = o.totalAmount.toStringAsFixed(0);
-                  }),
-                  borderRadius: BorderRadius.circular(16),
-                  child: PosCard(
-                    padding: const EdgeInsets.all(16),
-                    radius: 16,
-                    borderColor: isSelected ? PosColors.gold : PosColors.border,
-                    color: isSelected ? const Color(0xFFFFFBF2) : PosColors.surface,
-                    child: Wrap(
-                      spacing: 16,
-                      runSpacing: 10,
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            CircleAvatar(
-                              radius: 20,
-                              backgroundColor: o.isWebOrder ? PosColors.infoBg : PosColors.surfaceWarm,
-                              child: Text(
-                                o.initials,
-                                style: PosText.body(12, color: o.isWebOrder ? PosColors.infoText : PosColors.emerald, weight: FontWeight.w700),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(o.orderNumber, style: PosText.body(13.5, color: PosColors.emerald, weight: FontWeight.w700)),
-                                    const SizedBox(width: 8),
-                                    if (o.isWebOrder) const PosStatusBadge(label: 'Web Order'),
-                                  ],
-                                ),
-                                const SizedBox(height: 2),
-                                Text('${o.customerName}  •  ${o.customerPhone}', style: PosText.body(12.5, color: PosColors.ink, weight: FontWeight.w600)),
-                                Text('${o.totalItemCount} item(s) • $itemSummary', maxLines: 1, overflow: TextOverflow.ellipsis, style: PosText.body(11.5, color: PosColors.muted)),
-                              ],
-                            ),
-                          ],
-                        ),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(_formatTime(o.createdAt), style: PosText.body(11.5, color: PosColors.muted)),
-                            const SizedBox(width: 14),
-                            Text('₹${o.totalAmount.toStringAsFixed(0)}', style: PosText.display(18, color: PosColors.emerald, weight: FontWeight.w600)),
-                            const SizedBox(width: 12),
-                            PosStatusBadge(label: o.displayStatus),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-      ],
+          ],
+        ),
+      ),
     );
   }
 
-  Widget _buildOrderDetailAndPayment(PosOrder order) {
-    final received = double.tryParse(_receivedCtrl.text.trim()) ?? order.totalAmount;
-    final change = (received - order.totalAmount).clamp(0.0, double.infinity);
+  Widget _buildLiveOrdersCard(List<PosOrder> orders, PosOrder? selected) =>
+      PosCard(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Live Orders',
+                        style: PosText.display(18, color: PosColors.ink)),
+                    Text('POS billed orders (Store & Paid Web orders)',
+                        style: PosText.body(11, color: PosColors.muted)),
+                  ],
+                ),
+                const PosStatusBadge(label: 'Online', showDot: true),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (orders.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 42),
+                child: Center(
+                  child: Text('No POS orders match this filter.',
+                      style: PosText.body(13, color: PosColors.muted)),
+                ),
+              )
+            else
+              LayoutBuilder(builder: (context, box) {
+                // Stretch DataTable to fill 100% of the card width with zero empty space!
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minWidth: box.maxWidth),
+                    child: DataTable(
+                      showCheckboxColumn: false,
+                      headingRowHeight: 36,
+                      dataRowMinHeight: 58,
+                      dataRowMaxHeight: 66,
+                      horizontalMargin: 12,
+                      columnSpacing: 20,
+                      columns: const [
+                        DataColumn(
+                            label: Text('Order',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: PosColors.muted))),
+                        DataColumn(
+                            label: Text('Items',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: PosColors.muted))),
+                        DataColumn(
+                            label: Text('Table / Type',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: PosColors.muted))),
+                        DataColumn(
+                            label: Text('Total',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: PosColors.muted))),
+                        DataColumn(
+                            label: Text('Payment',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: PosColors.muted))),
+                        DataColumn(
+                            label: Text('Action',
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: PosColors.muted))),
+                      ],
+                      rows: orders.map((o) {
+                        final isSel = selected?.id == o.id;
+                        final firstImg = o.items.isNotEmpty
+                            ? (widget.controller.menuItems
+                                    .where((m) => m.name == o.items.first.name)
+                                    .firstOrNull
+                                    ?.imageUrl ??
+                                '')
+                            : '';
+                        final idColor = o.status == 'cancelled'
+                            ? PosColors.dangerText
+                            : (o.isWebOrder
+                                ? PosColors.infoText
+                                : PosColors.emerald);
+                        final tbl = _cleanTable(o.tableLabel);
+                        return DataRow(
+                          selected: isSel,
+                          color: WidgetStateProperty.resolveWith(
+                              (s) => isSel ? PosColors.tealSoft : null),
+                          onSelectChanged: (_) =>
+                              setState(() => _selectedOrderId = o.id),
+                          cells: [
+                            DataCell(Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 9, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: idColor,
+                                borderRadius: BorderRadius.circular(7),
+                              ),
+                              child: Text(o.orderNumber,
+                                  style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700)),
+                            )),
+                            DataCell(Row(
+                              children: [
+                                PosDishThumb(
+                                    url: firstImg,
+                                    width: 38,
+                                    height: 38,
+                                    radius: 9),
+                                const SizedBox(width: 10),
+                                SizedBox(
+                                  width: 230,
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        o.items
+                                            .map((i) => '${i.name} x${i.qty}')
+                                            .take(2)
+                                            .join(', '),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: PosText.body(12.5,
+                                            color: PosColors.ink,
+                                            weight: FontWeight.w600),
+                                      ),
+                                      Text(
+                                        '${o.totalItemCount} items • ${o.customerName}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: PosText.body(11,
+                                            color: PosColors.muted),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            )),
+                            DataCell(Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  o.isWebOrder
+                                      ? 'Web Order'
+                                      : (tbl.isNotEmpty ? tbl : o.orderType),
+                                  style: PosText.body(12,
+                                      color: PosColors.ink,
+                                      weight: FontWeight.w600),
+                                ),
+                                Text(
+                                  '${o.isWebOrder ? 'Website' : 'Store • ${o.orderType}'} • ${_relativeTime(o.createdAt)}',
+                                  style: PosText.body(10.5,
+                                      color: PosColors.muted),
+                                ),
+                              ],
+                            )),
+                            DataCell(Text('₹${o.totalAmount.toStringAsFixed(0)}',
+                                style: PosText.body(13,
+                                    color: PosColors.ink,
+                                    weight: FontWeight.w700))),
+                            DataCell(PosStatusBadge(
+                                label: o.paymentStatus == 'paid'
+                                    ? 'Paid'
+                                    : o.displayStatus,
+                                showDot: true)),
+                            DataCell(OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: PosColors.ink,
+                                side: const BorderSide(color: PosColors.border),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 6),
+                                minimumSize: const Size(0, 30),
+                              ),
+                              onPressed: () =>
+                                  setState(() => _selectedOrderId = o.id),
+                              child: const Text('View',
+                                  style: TextStyle(fontSize: 11.5)),
+                            )),
+                          ],
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                );
+              }),
+          ],
+        ),
+      );
 
+  Widget _buildOrderDetailsCard(PosOrder order) {
+    final tbl = _cleanTable(order.tableLabel);
     return PosCard(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -251,179 +573,125 @@ class _PosOrdersPageState extends State<PosOrdersPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Order & Payment', style: PosText.display(22, color: PosColors.emerald)),
-                    Text('Order ${order.orderNumber}', style: PosText.body(12, color: PosColors.goldDark, weight: FontWeight.w600)),
+                    Text('Order Details',
+                        style: PosText.display(18, color: PosColors.ink)),
+                    Text(
+                      '${order.orderNumber} • ${tbl.isNotEmpty ? 'Table $tbl' : order.orderType}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PosText.body(11.5, color: PosColors.muted),
+                    ),
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-              PosStatusBadge(label: order.isWebOrder ? 'Web Order' : order.orderType),
+              PosStatusBadge(
+                label: order.paymentStatus == 'paid'
+                    ? 'Paid'
+                    : order.displayStatus,
+                showDot: true,
+              ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
           Container(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: PosColors.surfaceWarm,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: PosColors.border),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: PosColors.borderLight),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('CUSTOMER DETAILS', style: PosText.body(10, color: PosColors.goldDark, weight: FontWeight.w700, letterSpacing: 1.6)),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    const Icon(Icons.person_outline_rounded, size: 15, color: PosColors.emerald),
-                    const SizedBox(width: 6),
-                    Text(order.customerName, style: PosText.body(13, color: PosColors.ink, weight: FontWeight.w600)),
-                  ],
-                ),
+                Text('CUSTOMER DETAILS',
+                    style: PosText.body(9.5,
+                        color: PosColors.emerald,
+                        weight: FontWeight.w700,
+                        letterSpacing: 1.2)),
                 const SizedBox(height: 3),
-                Row(
-                  children: [
-                    const Icon(Icons.call_outlined, size: 15, color: PosColors.emerald),
-                    const SizedBox(width: 6),
-                    Text(order.customerPhone, style: PosText.body(12.5, color: PosColors.body)),
-                  ],
-                ),
-                if (order.tableLabel.isNotEmpty) ...[
-                  const SizedBox(height: 3),
-                  Row(
-                    children: [
-                      const Icon(Icons.table_restaurant_outlined, size: 15, color: PosColors.emerald),
-                      const SizedBox(width: 6),
-                      Text('Table ${order.tableLabel}', style: PosText.body(12.5, color: PosColors.body)),
-                    ],
-                  ),
-                ],
-                if (order.notes.isNotEmpty) ...[
-                  const SizedBox(height: 5),
-                  Text('Note / Address: ${order.notes}', style: PosText.body(12, color: PosColors.emerald, weight: FontWeight.w500)),
-                ],
+                Text('${order.customerName}  •  ${order.customerPhone}',
+                    style: PosText.body(12,
+                        color: PosColors.ink, weight: FontWeight.w600)),
+                if (order.notes.isNotEmpty)
+                  Text(order.notes,
+                      style: PosText.body(11, color: PosColors.body)),
               ],
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           for (final item in order.items)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 5),
+              padding: const EdgeInsets.symmetric(vertical: 4),
               child: Row(
                 children: [
-                  Expanded(child: Text(item.name, style: PosText.body(13, color: PosColors.ink, weight: FontWeight.w500))),
-                  Text('x${item.qty}', style: PosText.body(12, color: PosColors.muted)),
-                  const SizedBox(width: 14),
-                  Text('₹${item.lineTotal.toStringAsFixed(0)}', style: PosText.body(13, color: PosColors.emerald, weight: FontWeight.w700)),
+                  Expanded(
+                    child: Text(item.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PosText.body(12.5,
+                            color: PosColors.ink, weight: FontWeight.w600)),
+                  ),
+                  Text('x${item.qty}',
+                      style: PosText.body(11.5, color: PosColors.muted)),
+                  const SizedBox(width: 12),
+                  Text('₹${item.lineTotal.toStringAsFixed(0)}',
+                      style: PosText.body(12.5,
+                          color: PosColors.ink, weight: FontWeight.w700)),
                 ],
               ),
             ),
-          const Divider(height: 20, color: PosColors.border),
-          _row('Subtotal', '₹${order.subtotalAmount.toStringAsFixed(0)}'),
-          if (order.serviceCharge > 0) _row('Service Charge', '₹${order.serviceCharge.toStringAsFixed(0)}'),
-          if (order.taxAmount > 0) _row('GST', '₹${order.taxAmount.toStringAsFixed(0)}'),
-          const SizedBox(height: 8),
+          const Divider(height: 18, color: PosColors.borderLight),
+          _kv('Subtotal', '₹${order.subtotalAmount.toStringAsFixed(2)}'),
+          if (order.serviceCharge > 0)
+            _kv('Service Charge', '₹${order.serviceCharge.toStringAsFixed(2)}'),
+          if (order.taxAmount > 0)
+            _kv('GST', '₹${order.taxAmount.toStringAsFixed(2)}'),
+          const SizedBox(height: 6),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('Total to Pay', style: PosText.body(14, color: PosColors.emerald, weight: FontWeight.w700)),
-              Text('₹${order.totalAmount.toStringAsFixed(0)}', style: PosText.display(24, color: PosColors.emerald, weight: FontWeight.w700)),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Text('Kitchen Workflow', style: PosText.body(11.5, color: PosColors.muted, weight: FontWeight.w600)),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final s in const ['pending', 'preparing', 'ready', 'served', 'completed'])
-                ChoiceChip(
-                  label: Text(s[0].toUpperCase() + s.substring(1)),
-                  selected: order.status == s,
-                  selectedColor: PosColors.emerald,
-                  labelStyle: PosText.body(11, color: order.status == s ? Colors.white : PosColors.ink, weight: FontWeight.w600),
-                  onSelected: _updating ? null : (_) => _updateOrder(order, nextStatus: s),
-                ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Text('Payment Method', style: PosText.body(11.5, color: PosColors.muted, weight: FontWeight.w600)),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: ['Cash', 'Card', 'UPI', 'QR'].map((m) {
-              final active = _paymentMethod == m;
-              return ChoiceChip(
-                label: Text(m),
-                selected: active,
-                selectedColor: PosColors.emerald,
-                labelStyle: PosText.body(12, color: active ? Colors.white : PosColors.ink, weight: FontWeight.w600),
-                onSelected: (_) => setState(() => _paymentMethod = m),
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _receivedCtrl,
-                  keyboardType: TextInputType.number,
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                    labelText: 'Amount Received (₹)',
-                    filled: true,
-                    fillColor: PosColors.canvas,
-                    isDense: true,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(color: PosColors.successBg, borderRadius: BorderRadius.circular(10)),
-                child: Column(
-                  children: [
-                    Text('Change', style: PosText.body(10, color: PosColors.successText)),
-                    Text('₹${change.toStringAsFixed(0)}', style: PosText.body(13.5, color: PosColors.successText, weight: FontWeight.w700)),
-                  ],
-                ),
-              ),
+              Text('Total',
+                  style: PosText.body(14,
+                      color: PosColors.ink, weight: FontWeight.w700)),
+              Text('₹${order.totalAmount.toStringAsFixed(2)}',
+                  style: PosText.display(20, color: PosColors.emerald)),
             ],
           ),
           const SizedBox(height: 16),
-          FilledButton(
+          FilledButton.icon(
             style: FilledButton.styleFrom(
-              backgroundColor: PosColors.emerald,
+              backgroundColor: PosColors.sidebarDeep,
               foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(vertical: 15),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              padding: const EdgeInsets.symmetric(vertical: 13),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(999)),
             ),
-            onPressed: _updating
-                ? null
-                : () => _updateOrder(
-                      order,
-                      nextStatus: 'completed',
-                      paymentMethod: _paymentMethod,
-                      paymentStatus: 'paid',
-                    ),
-            child: const Text('Complete Payment  →', style: TextStyle(fontWeight: FontWeight.w600)),
+            onPressed: _printing ? null : () => _printCustomerBill(order),
+            icon: _printing
+                ? const SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.white),
+                  )
+                : const Icon(Icons.print_outlined, size: 16),
+            label: const Text('Print',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
           ),
         ],
       ),
     );
   }
 
-  Widget _row(String k, String v) => Padding(
+  Widget _kv(String k, String v) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(k, style: PosText.body(12.5, color: PosColors.muted)),
-            Text(v, style: PosText.body(12.5, color: PosColors.ink, weight: FontWeight.w600)),
+            Text(k, style: PosText.body(12, color: PosColors.muted)),
+            Text(v,
+                style: PosText.body(12.5,
+                    color: PosColors.ink, weight: FontWeight.w600)),
           ],
         ),
       );

@@ -1,7 +1,7 @@
 -- ============================================================================
 -- SRI TABEMASHOU POS — LIVE 2-WAY SUPABASE SYNC SCHEMA, STORAGE & RLS POLICIES
 -- Includes:
---   • Default 1-time Admin login (tabemashou9@gmail.com / Vamsi@2328)
+--   • Default 1-time Admin login (sritabemashou@gmail.com / Vamsi@2328)
 --   • Admin-managed Staff accounts (email + password)
 --   • Server-verified Restaurant Wi-Fi IP & GPS Geofence for Staff logins
 --   • Unrestricted login anywhere for Admin
@@ -30,12 +30,15 @@ CREATE TABLE IF NOT EXISTS public.pos_staff (
 CREATE INDEX IF NOT EXISTS idx_pos_staff_role_active
   ON public.pos_staff (role, is_active);
 
--- 1-time default Admin seed: tabemashou9@gmail.com / Vamsi@2328
--- If the admin user already exists, promotes them to admin WITHOUT overwriting
--- a password they already changed in Settings.
+-- 1-time default Admin seed & migration: sritabemashou@gmail.com / Vamsi@2328
+-- If the previous admin (tabemashou9@gmail.com) exists and sritabemashou@gmail.com
+-- does not, migrates that admin account cleanly while preserving its password.
+-- If sritabemashou@gmail.com already exists, promotes it to admin WITHOUT
+-- overwriting a password already changed in Settings.
 DO $$
 DECLARE
-  v_admin_email CONSTANT TEXT := 'tabemashou9@gmail.com';
+  v_admin_email CONSTANT TEXT := 'sritabemashou@gmail.com';
+  v_old_email   CONSTANT TEXT := 'tabemashou9@gmail.com';
   v_default_pw  CONSTANT TEXT := 'Vamsi@2328';
   v_admin_id UUID;
 BEGIN
@@ -43,6 +46,32 @@ BEGIN
   FROM auth.users
   WHERE lower(email) = v_admin_email
   LIMIT 1;
+
+  IF v_admin_id IS NULL THEN
+    -- Migrate previous default admin email if present
+    SELECT id INTO v_admin_id
+    FROM auth.users
+    WHERE lower(email) = v_old_email
+    LIMIT 1;
+
+    IF v_admin_id IS NOT NULL THEN
+      UPDATE auth.users
+      SET
+        email = v_admin_email,
+        raw_app_meta_data = COALESCE(raw_app_meta_data, '{}'::jsonb) || '{"role":"admin"}'::jsonb,
+        email_confirmed_at = COALESCE(email_confirmed_at, now()),
+        banned_until = NULL,
+        updated_at = now()
+      WHERE id = v_admin_id;
+
+      UPDATE auth.identities
+      SET
+        identity_data = COALESCE(identity_data, '{}'::jsonb)
+          || jsonb_build_object('email', v_admin_email, 'email_verified', true),
+        updated_at = now()
+      WHERE user_id = v_admin_id;
+    END IF;
+  END IF;
 
   IF v_admin_id IS NULL THEN
     v_admin_id := gen_random_uuid();
@@ -129,12 +158,12 @@ BEGIN
     updated_at = now();
 END $$;
 
--- NOTE: If tabemashou9@gmail.com already existed with a different password and
+-- NOTE: If sritabemashou@gmail.com already existed with a different password and
 -- you want to reset it once to the default password Vamsi@2328, run:
 --   UPDATE auth.users
 --   SET encrypted_password = extensions.crypt('Vamsi@2328', extensions.gen_salt('bf')),
 --       updated_at = now()
---   WHERE lower(email) = 'tabemashou9@gmail.com';
+--   WHERE lower(email) = 'sritabemashou@gmail.com';
 
 -- Role helper functions (SECURITY DEFINER with pinned search_path)
 CREATE OR REPLACE FUNCTION public.is_pos_admin()
@@ -168,7 +197,7 @@ AS $$
         WHERE s.user_id = (SELECT auth.uid())
           AND s.is_active IS TRUE
       )
-      OR lower(COALESCE((SELECT auth.jwt() ->> 'email'), '')) = 'tabemashou9@gmail.com'
+      OR lower(COALESCE((SELECT auth.jwt() ->> 'email'), '')) = 'sritabemashou@gmail.com'
     );
 $$;
 
@@ -474,15 +503,33 @@ CREATE TABLE IF NOT EXISTS public.pos_tables (
   id TEXT PRIMARY KEY,
   label TEXT NOT NULL,
   seats INT NOT NULL DEFAULT 4 CHECK (seats BETWEEN 1 AND 24),
-  zone TEXT NOT NULL DEFAULT 'Main Floor',
-  status TEXT NOT NULL DEFAULT 'Available' CHECK (status IN ('Available', 'Occupied', 'Billed')),
+  zone TEXT NOT NULL DEFAULT 'Main Hall',
+  floor_name TEXT NOT NULL DEFAULT 'Ground Floor',
+  status TEXT NOT NULL DEFAULT 'Free',
   guest_count INT NOT NULL DEFAULT 0,
+  assigned_server TEXT NOT NULL DEFAULT '',
   active_order_ref TEXT NOT NULL DEFAULT '',
   active_amount NUMERIC(10,2) NOT NULL DEFAULT 0,
+  reservation_name TEXT NOT NULL DEFAULT '',
+  reservation_time TEXT NOT NULL DEFAULT '',
+  reservation_notes TEXT NOT NULL DEFAULT '',
   seated_at TIMESTAMPTZ,
   sort_order INT NOT NULL DEFAULT 1,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.pos_tables
+  ADD COLUMN IF NOT EXISTS floor_name TEXT NOT NULL DEFAULT 'Ground Floor',
+  ADD COLUMN IF NOT EXISTS assigned_server TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS reservation_name TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS reservation_time TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS reservation_notes TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE public.pos_tables DROP CONSTRAINT IF EXISTS pos_tables_status_check;
+ALTER TABLE public.pos_tables ADD CONSTRAINT pos_tables_status_check
+  CHECK (status IN ('Free', 'Available', 'Occupied', 'Reserved', 'Cleaning', 'Billed'));
+
+UPDATE public.pos_tables SET status = 'Free' WHERE status = 'Available';
 
 ALTER TABLE public.pos_tables ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.pos_tables FROM anon, PUBLIC;
@@ -494,19 +541,54 @@ CREATE POLICY "pos_staff_manage_pos_tables"
   USING (public.is_active_pos_user())
   WITH CHECK (public.is_active_pos_user());
 
-INSERT INTO public.pos_tables (id, label, seats, zone, status, sort_order) VALUES
-  ('T1',  'T1',  2, 'Main Floor',  'Available', 1),
-  ('T2',  'T2',  2, 'Main Floor',  'Available', 2),
-  ('T3',  'T3',  2, 'Main Floor',  'Available', 3),
-  ('T4',  'T4',  4, 'Main Floor',  'Available', 4),
-  ('T5',  'T5',  2, 'Window',      'Available', 5),
-  ('T6',  'T6',  4, 'Window',      'Available', 6),
-  ('T7',  'T7',  4, 'Family',      'Available', 7),
-  ('T8',  'T8',  6, 'Family',      'Available', 8),
-  ('T9',  'T9',  4, 'Garden View', 'Available', 9),
-  ('T10', 'T10', 2, 'Garden View', 'Available', 10),
-  ('T11', 'T11', 2, 'Private',     'Available', 11),
-  ('T12', 'T12', 6, 'Private',     'Available', 12)
+INSERT INTO public.pos_tables (id, label, seats, zone, floor_name, status, sort_order) VALUES
+  ('T1',  '1',  2, 'Window',      'Ground Floor', 'Free', 1),
+  ('T2',  '2',  4, 'Main Hall',   'Ground Floor', 'Free', 2),
+  ('T3',  '3',  2, 'Patio',       'Ground Floor', 'Free', 3),
+  ('T4',  '4',  4, 'Window',      'Ground Floor', 'Free', 4),
+  ('T5',  '5',  6, 'Main Hall',   'Ground Floor', 'Free', 5),
+  ('T6',  '6',  2, 'Bar',         'Ground Floor', 'Free', 6),
+  ('T7',  '7',  4, 'Patio',       'Ground Floor', 'Free', 7),
+  ('T8',  '8',  2, 'Window',      'Ground Floor', 'Free', 8),
+  ('T9',  '9',  4, 'Window',      'Ground Floor', 'Free', 9),
+  ('T10', '10', 2, 'Patio',       'Ground Floor', 'Free', 10),
+  ('T11', '11', 6, 'Private',     'First Floor',  'Free', 11),
+  ('T12', '12', 2, 'Window',      'Ground Floor', 'Free', 12)
+ON CONFLICT (id) DO NOTHING;
+
+-- ----------------------------------------------------------------------------
+-- 4B. POS PRINTERS & DEVICES (`pos_printers`) — 100% Backend Managed
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.pos_printers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  model TEXT NOT NULL DEFAULT 'Thermal 80mm',
+  connection_info TEXT NOT NULL DEFAULT 'USB',
+  station TEXT NOT NULL DEFAULT 'Counter',
+  is_online BOOLEAN NOT NULL DEFAULT TRUE,
+  sort_order INT NOT NULL DEFAULT 1,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.pos_printers ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.pos_printers FROM anon, PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.pos_printers TO authenticated;
+
+DROP POLICY IF EXISTS "pos_users_select_pos_printers" ON public.pos_printers;
+CREATE POLICY "pos_users_select_pos_printers"
+  ON public.pos_printers FOR SELECT TO authenticated
+  USING (public.is_active_pos_user());
+
+DROP POLICY IF EXISTS "pos_admin_manage_pos_printers" ON public.pos_printers;
+CREATE POLICY "pos_admin_manage_pos_printers"
+  ON public.pos_printers FOR ALL TO authenticated
+  USING (public.is_pos_admin())
+  WITH CHECK (public.is_pos_admin());
+
+INSERT INTO public.pos_printers (id, name, model, connection_info, station, is_online, sort_order) VALUES
+  ('PRN-01', 'Kitchen Printer 01', 'Epson TM-T88',  'IP 192.168.1.24', 'Hot Kitchen', TRUE,  1),
+  ('PRN-02', 'Receipt Printer',    'Star TSP143',   'USB • Counter 01','Counter',     TRUE,  2),
+  ('PRN-03', 'Label Printer',      'Bluetooth KOT', 'Not connected',   'Cold Bar',    FALSE, 3)
 ON CONFLICT (id) DO NOTHING;
 
 -- ----------------------------------------------------------------------------
@@ -517,14 +599,20 @@ CREATE TABLE IF NOT EXISTS public.pos_inventory (
   name TEXT NOT NULL,
   subtitle TEXT NOT NULL DEFAULT '',
   category TEXT NOT NULL DEFAULT 'Dry Goods',
+  supplier TEXT NOT NULL DEFAULT '',
   sku TEXT NOT NULL UNIQUE,
   quantity NUMERIC(10,2) NOT NULL DEFAULT 0 CHECK (quantity >= 0),
   max_quantity NUMERIC(10,2) NOT NULL DEFAULT 50 CHECK (max_quantity > 0),
   reorder_level NUMERIC(10,2) NOT NULL DEFAULT 10,
   unit TEXT NOT NULL DEFAULT 'kg',
+  unit_cost NUMERIC(10,2) NOT NULL DEFAULT 0 CHECK (unit_cost >= 0),
   image_url TEXT NOT NULL DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.pos_inventory
+  ADD COLUMN IF NOT EXISTS supplier TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS unit_cost NUMERIC(10,2) NOT NULL DEFAULT 0;
 
 ALTER TABLE public.pos_inventory ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.pos_inventory FROM anon, PUBLIC;
@@ -536,16 +624,98 @@ CREATE POLICY "pos_staff_manage_pos_inventory"
   USING (public.is_active_pos_user())
   WITH CHECK (public.is_active_pos_user());
 
-INSERT INTO public.pos_inventory (id, name, subtitle, category, sku, quantity, max_quantity, reorder_level, unit) VALUES
-  ('INV-01', 'Brioche Burger Buns',    'Fresh baked daily',          'Bakery',    'BAK-001', 48, 80,  15, 'pcs'),
-  ('INV-02', 'Mozzarella Cheese',      'Wood-fired pizza blend',     'Dairy',     'DAI-004', 14, 30,  8,  'kg'),
-  ('INV-03', 'Chicken Breast & Thigh', 'Halal • Fresh chilled',      'Meat',      'MEA-008', 8,  30,  10, 'kg'),
-  ('INV-04', 'Hakka & Ramen Noodles',  'Fresh artisan wheat',        'Dry Goods', 'DRY-014', 42, 60,  12, 'pack'),
-  ('INV-05', 'Long-Grain Basmati Rice','Aged • 25kg sacks',          'Dry Goods', 'DRY-002', 95, 120, 25, 'kg'),
-  ('INV-06', 'Belgian Chocolate Fudge','For Thickshakes & Waffles',  'Dairy',     'DAI-019', 4,  20,  6,  'kg'),
-  ('INV-07', 'Rose Syrup & Sabja',     'Royal Falooda base',         'Beverages', 'BEV-010', 18, 30,  6,  'bottle'),
-  ('INV-08', 'Fresh Mint & Lime',      'Mocktails & Mojitos',        'Produce',   'PRO-005', 0,  15,  4,  'kg')
+INSERT INTO public.pos_inventory (id, name, subtitle, category, supplier, sku, quantity, max_quantity, reorder_level, unit, unit_cost) VALUES
+  ('INV-01', 'Brioche Burger Buns',    'Fresh baked daily',          'Bakery',    'Local Artisan Bakery', 'BAK-001', 48, 80,  15, 'pcs',    18),
+  ('INV-02', 'Mozzarella Cheese',      'Wood-fired pizza blend',     'Dairy',     'Vijayawada Dairy Co.', 'DAI-004', 14, 30,  8,  'kg',    460),
+  ('INV-03', 'Chicken Breast & Thigh', 'Halal • Fresh chilled',      'Meat',      'FreshCut Poultry',     'MEA-008', 8,  30,  10, 'kg',    290),
+  ('INV-04', 'Hakka & Ramen Noodles',  'Fresh artisan wheat',        'Dry Goods', 'Umami Foods',          'DRY-014', 42, 60,  12, 'pack',   85),
+  ('INV-05', 'Long-Grain Basmati Rice','Aged • 25kg sacks',          'Dry Goods', 'Krishna Agro Mills',   'DRY-002', 95, 120, 25, 'kg',    110),
+  ('INV-06', 'Belgian Chocolate Fudge','For Thickshakes & Waffles',  'Dairy',     'ChocoCraft India',     'DAI-019', 4,  20,  6,  'kg',    720),
+  ('INV-07', 'Rose Syrup & Sabja',     'Royal Falooda base',         'Beverages', 'Coastal Beverages',    'BEV-010', 18, 30,  6,  'bottle',190),
+  ('INV-08', 'Fresh Mint & Lime',      'Mocktails & Mojitos',        'Produce',   'Gurunanak Greens',     'PRO-005', 0,  15,  4,  'kg',    140)
 ON CONFLICT (id) DO NOTHING;
+
+-- ----------------------------------------------------------------------------
+-- 5B. POS CUSTOMERS & LOYALTY (`pos_customers`) — 100% Backend Driven
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.pos_customers (
+  id TEXT PRIMARY KEY DEFAULT ('CUST-' || nextval('public.food_order_seq')::TEXT),
+  full_name TEXT NOT NULL,
+  phone TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL DEFAULT '',
+  tier TEXT NOT NULL DEFAULT 'New' CHECK (tier IN ('New', 'Bronze', 'Silver', 'Gold', 'VIP')),
+  loyalty_points INT NOT NULL DEFAULT 0 CHECK (loyalty_points >= 0),
+  points_redeemed INT NOT NULL DEFAULT 0 CHECK (points_redeemed >= 0),
+  visits_count INT NOT NULL DEFAULT 0 CHECK (visits_count >= 0),
+  total_spent NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (total_spent >= 0),
+  preferences TEXT NOT NULL DEFAULT '',
+  birthday TEXT NOT NULL DEFAULT '',
+  last_visit_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pos_customers_spent ON public.pos_customers (total_spent DESC);
+
+ALTER TABLE public.pos_customers ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.pos_customers FROM anon, PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.pos_customers TO authenticated;
+
+DROP POLICY IF EXISTS "pos_staff_manage_pos_customers" ON public.pos_customers;
+CREATE POLICY "pos_staff_manage_pos_customers"
+  ON public.pos_customers FOR ALL TO authenticated
+  USING (public.is_active_pos_user())
+  WITH CHECK (public.is_active_pos_user());
+
+-- Automatically track customer visits, spend & loyalty points on every order
+CREATE OR REPLACE FUNCTION public.sync_customer_from_order()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_phone TEXT := trim(COALESCE(NEW.customer_phone, ''));
+  v_name TEXT := COALESCE(NULLIF(trim(COALESCE(NEW.customer_name, '')), ''), 'Guest');
+  v_earned INT := GREATEST(floor(COALESCE(NEW.total_amount, 0) / 20)::INT, 1);
+  v_new_spent NUMERIC(12,2);
+  v_tier TEXT;
+BEGIN
+  IF v_phone = '' OR v_phone = '+91 88859 99948' THEN
+    RETURN NEW;
+  END IF;
+
+  INSERT INTO public.pos_customers (
+    full_name, phone, visits_count, total_spent, loyalty_points, tier, last_visit_at
+  ) VALUES (
+    v_name, v_phone, 1, COALESCE(NEW.total_amount, 0), v_earned, 'New', now()
+  )
+  ON CONFLICT (phone) DO UPDATE SET
+    full_name = CASE WHEN public.pos_customers.full_name = 'Guest' THEN EXCLUDED.full_name ELSE public.pos_customers.full_name END,
+    visits_count = public.pos_customers.visits_count + 1,
+    total_spent = public.pos_customers.total_spent + COALESCE(NEW.total_amount, 0),
+    loyalty_points = public.pos_customers.loyalty_points + v_earned,
+    last_visit_at = now(),
+    updated_at = now()
+  RETURNING total_spent INTO v_new_spent;
+
+  v_tier := CASE
+    WHEN v_new_spent >= 10000 THEN 'VIP'
+    WHEN v_new_spent >= 5000  THEN 'Gold'
+    WHEN v_new_spent >= 2000  THEN 'Silver'
+    WHEN v_new_spent >= 500   THEN 'Bronze'
+    ELSE 'New'
+  END;
+
+  UPDATE public.pos_customers SET tier = v_tier WHERE phone = v_phone;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_sync_customer_from_order ON public.food_orders;
+CREATE TRIGGER trg_sync_customer_from_order
+  AFTER INSERT ON public.food_orders
+  FOR EACH ROW EXECUTE FUNCTION public.sync_customer_from_order();
 
 -- ----------------------------------------------------------------------------
 -- 6. POS SETTINGS (`pos_settings`) + STAFF WI-FI / GPS SECURITY POLICY
@@ -553,9 +723,16 @@ ON CONFLICT (id) DO NOTHING;
 CREATE TABLE IF NOT EXISTS public.pos_settings (
   id TEXT PRIMARY KEY DEFAULT 'default',
   branch_name TEXT NOT NULL DEFAULT 'Gurunanak Colony Flagship',
+  is_open_for_service BOOLEAN NOT NULL DEFAULT TRUE,
+  website_url TEXT NOT NULL DEFAULT 'https://vamsi068.github.io/Sri_Tabemashou_Pos/',
+  timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata (GMT+5:30)',
+  logo_url TEXT NOT NULL DEFAULT '',
   enable_gst BOOLEAN NOT NULL DEFAULT TRUE,
   gst_rate NUMERIC(5,2) NOT NULL DEFAULT 5.00,
   service_charge_rate NUMERIC(5,2) NOT NULL DEFAULT 5.00,
+  enable_service_charge BOOLEAN NOT NULL DEFAULT TRUE,
+  enable_packaging_fee BOOLEAN NOT NULL DEFAULT FALSE,
+  takeaway_packaging_fee NUMERIC(8,2) NOT NULL DEFAULT 20.00,
   prices_include_tax BOOLEAN NOT NULL DEFAULT FALSE,
   accept_cards BOOLEAN NOT NULL DEFAULT TRUE,
   accept_upi_qr BOOLEAN NOT NULL DEFAULT TRUE,
@@ -576,12 +753,32 @@ CREATE TABLE IF NOT EXISTS public.pos_settings (
 
 -- Upgrade existing `pos_settings` installations safely
 ALTER TABLE public.pos_settings
+  ADD COLUMN IF NOT EXISTS is_open_for_service BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS website_url TEXT NOT NULL DEFAULT 'https://vamsi068.github.io/Sri_Tabemashou_Pos/',
+  ADD COLUMN IF NOT EXISTS timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata (GMT+5:30)',
+  ADD COLUMN IF NOT EXISTS logo_url TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS gst_registration_no TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS receipt_header TEXT NOT NULL DEFAULT 'いらっしゃいませ! Thank you for dining with us.',
+  ADD COLUMN IF NOT EXISTS receipt_paper_size TEXT NOT NULL DEFAULT '80mm',
+  ADD COLUMN IF NOT EXISTS print_copies INT NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS opening_hours_weekday TEXT NOT NULL DEFAULT '11:00 AM – 10:30 PM',
+  ADD COLUMN IF NOT EXISTS opening_hours_weekend TEXT NOT NULL DEFAULT '11:00 AM – 11:30 PM',
+  ADD COLUMN IF NOT EXISTS kitchen_last_order TEXT NOT NULL DEFAULT '10:00 PM',
+  ADD COLUMN IF NOT EXISTS open_on_holidays BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS enable_service_charge BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS enable_packaging_fee BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS takeaway_packaging_fee NUMERIC(8,2) NOT NULL DEFAULT 20.00,
   ADD COLUMN IF NOT EXISTS staff_security_mode TEXT NOT NULL DEFAULT 'wifi_or_gps',
   ADD COLUMN IF NOT EXISTS allowed_wifi_ips TEXT[] NOT NULL DEFAULT '{}'::text[],
   ADD COLUMN IF NOT EXISTS restaurant_wifi_label TEXT NOT NULL DEFAULT 'Sri Tabemashou Wi-Fi',
   ADD COLUMN IF NOT EXISTS restaurant_lat DOUBLE PRECISION NOT NULL DEFAULT 16.5062,
   ADD COLUMN IF NOT EXISTS restaurant_lng DOUBLE PRECISION NOT NULL DEFAULT 80.6480,
   ADD COLUMN IF NOT EXISTS allowed_radius_meters INT NOT NULL DEFAULT 150;
+
+-- Ensure `site_settings` brand name is set to Sri Tabemashou
+UPDATE public.site_settings
+SET brand_name = 'Sri Tabemashou'
+WHERE id = 'default' AND (brand_name IS NULL OR trim(brand_name) = '');
 
 ALTER TABLE public.pos_settings DROP CONSTRAINT IF EXISTS pos_settings_security_mode_check;
 ALTER TABLE public.pos_settings ADD CONSTRAINT pos_settings_security_mode_check
@@ -686,7 +883,7 @@ BEGIN
   SELECT * INTO v_staff FROM public.pos_staff WHERE user_id = v_uid;
 
   IF NOT FOUND THEN
-    IF v_email = 'tabemashou9@gmail.com' THEN
+    IF v_email = 'sritabemashou@gmail.com' THEN
       INSERT INTO public.pos_staff (user_id, email, full_name, role, job_title, is_active)
       VALUES (v_uid, v_email, 'Admin', 'admin', 'Owner / Admin', TRUE)
       ON CONFLICT (user_id) DO UPDATE SET role = 'admin', is_active = TRUE

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1033551174288",
+    "project_id": "sri-tabemashou-pos",
+    "storage_bucket": "sri-tabemashou-pos.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1033551174288:android:0b9ddeb274741178a1d615",
+        "android_client_info": {
+          "package_name": "com.sritabemashou.sri_tabemashou_pos"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCISMGR_imApU6UFcYOeOcYmotdG8KhXWY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -26,6 +26,8 @@ class PosSnapshot {
     required this.missingTables,
     this.staffMembers = const [],
     this.loginLogs = const [],
+    this.printers = const [],
+    this.customers = const [],
   });
 
   final PosRestaurantProfile profile;
@@ -37,6 +39,8 @@ class PosSnapshot {
   final List<String> missingTables;
   final List<PosStaffMember> staffMembers;
   final List<PosLoginLogEntry> loginLogs;
+  final List<PosPrinterModel> printers;
+  final List<PosCustomerModel> customers;
 }
 
 class PosSupabaseService {
@@ -144,7 +148,7 @@ class PosSupabaseService {
       await _revokeRemoteSession(token);
       _accessToken = null;
       throw const PosApiException(
-        'Staff Wi-Fi & GPS security is not initialized yet. Ask Admin to run the latest supabase/pos_schema_and_rls.sql in Supabase SQL Editor.',
+        'Access security is not configured yet. Please contact your administrator.',
         statusCode: 403,
       );
     }
@@ -459,6 +463,10 @@ class PosSupabaseService {
           .catchError((_) => <Map<String, dynamic>>[]),
       _getRows('pos_login_logs', const {'select': '*', 'order': 'created_at.desc', 'limit': '25'}, missingTables: missing)
           .catchError((_) => <Map<String, dynamic>>[]),
+      _getRows('pos_printers', const {'select': '*', 'order': 'sort_order.asc,name.asc'}, missingTables: missing)
+          .catchError((_) => <Map<String, dynamic>>[]),
+      _getRows('pos_customers', const {'select': '*', 'order': 'total_spent.desc,full_name.asc'}, missingTables: missing)
+          .catchError((_) => <Map<String, dynamic>>[]),
     ]);
 
     final settingsRow = (results[0] != null && results[0]!.isNotEmpty) ? results[0]!.first : null;
@@ -474,6 +482,8 @@ class PosSupabaseService {
       missingTables: missing,
       staffMembers: (results[6] ?? const []).map(PosStaffMember.fromJson).toList(),
       loginLogs: (results[7] ?? const []).map(PosLoginLogEntry.fromJson).toList(),
+      printers: (results[8] ?? const []).map(PosPrinterModel.fromJson).toList(),
+      customers: (results[9] ?? const []).map(PosCustomerModel.fromJson).toList(),
     );
   }
 
@@ -588,23 +598,66 @@ class PosSupabaseService {
     required int guestCount,
     String activeOrderRef = '',
     double activeAmount = 0,
+    String? assignedServer,
+    String? reservationName,
+    String? reservationTime,
+    String? reservationNotes,
   }) async {
+    final normalized = status == 'Available' ? 'Free' : status;
+    final payload = <String, dynamic>{
+      'status': normalized,
+      'guest_count': guestCount,
+      'active_order_ref': activeOrderRef,
+      'active_amount': activeAmount,
+      'seated_at': normalized == 'Free' ? null : DateTime.now().toUtc().toIso8601String(),
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    };
+    if (assignedServer != null) payload['assigned_server'] = assignedServer;
+    if (reservationName != null) payload['reservation_name'] = reservationName;
+    if (reservationTime != null) payload['reservation_time'] = reservationTime;
+    if (reservationNotes != null) payload['reservation_notes'] = reservationNotes;
+
     final uri = PosSupabaseConfig.tableUri('pos_tables', {'id': 'eq.$tableId'});
     final res = await _client
         .patch(
           uri,
           headers: _headers(write: true, prefer: 'return=minimal'),
-          body: jsonEncode({
-            'status': status,
-            'guest_count': guestCount,
-            'active_order_ref': activeOrderRef,
-            'active_amount': activeAmount,
-            'seated_at': status == 'Available' ? null : DateTime.now().toUtc().toIso8601String(),
-            'updated_at': DateTime.now().toUtc().toIso8601String(),
-          }),
+          body: jsonEncode(payload),
         )
         .timeout(_timeout);
     _throwIfError(res, 'update table');
+  }
+
+  Future<void> upsertTable(PosTableModel table) async {
+    final uri = PosSupabaseConfig.tableUri('pos_tables', {'on_conflict': 'id'});
+    final res = await _client
+        .post(
+          uri,
+          headers: _headers(write: true, prefer: 'resolution=merge-duplicates,return=minimal'),
+          body: jsonEncode(table.toPayload()),
+        )
+        .timeout(_timeout);
+    _throwIfError(res, 'save table');
+  }
+
+  Future<void> upsertPrinter(PosPrinterModel printer) async {
+    final uri = PosSupabaseConfig.tableUri('pos_printers', {'on_conflict': 'id'});
+    final res = await _client
+        .post(
+          uri,
+          headers: _headers(write: true, prefer: 'resolution=merge-duplicates,return=minimal'),
+          body: jsonEncode(printer.toPayload()),
+        )
+        .timeout(_timeout);
+    _throwIfError(res, 'save printer');
+  }
+
+  Future<void> deletePrinter(String id) async {
+    final uri = PosSupabaseConfig.tableUri('pos_printers', {'id': 'eq.$id'});
+    final res = await _client
+        .delete(uri, headers: _headers(prefer: 'return=minimal'))
+        .timeout(_timeout);
+    _throwIfError(res, 'delete printer');
   }
 
   Future<void> upsertInventoryItem(PosInventoryItem item) async {
@@ -617,6 +670,18 @@ class PosSupabaseService {
         )
         .timeout(_timeout);
     _throwIfError(res, 'save inventory item');
+  }
+
+  Future<void> upsertCustomer(PosCustomerModel customer) async {
+    final uri = PosSupabaseConfig.tableUri('pos_customers', {'on_conflict': 'id'});
+    final res = await _client
+        .post(
+          uri,
+          headers: _headers(write: true, prefer: 'resolution=merge-duplicates,return=minimal'),
+          body: jsonEncode(customer.toPayload()),
+        )
+        .timeout(_timeout);
+    _throwIfError(res, 'save customer');
   }
 
   Future<void> saveSettings({

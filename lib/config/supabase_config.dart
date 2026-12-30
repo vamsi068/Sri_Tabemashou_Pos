@@ -6,7 +6,7 @@ abstract final class PosSupabaseConfig {
   static const String authBaseUrl = '$projectUrl/auth/v1';
   static const String storageBaseUrl = '$projectUrl/storage/v1';
   static const String menuImagesBucket = 'menu-images';
-  static const String defaultAdminEmail = 'tabemashou9@gmail.com';
+  static const String defaultAdminEmail = 'sritabemashou@gmail.com';
   static const String publishableKey =
       'sb_publishable_Bd47fXo0VbPcf-XthjB8YA_QCUC892Y';
 

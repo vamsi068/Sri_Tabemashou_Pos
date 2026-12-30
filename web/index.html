@@ -2,18 +2,223 @@
 <html lang="en">
 <head>
   <base href="$FLUTTER_BASE_HREF">
+
+  <!-- Core Document Meta -->
   <meta charset="UTF-8">
-  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta http-equiv="X-UA-Compatible" content="IE=Edge">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Sri Tabemashou POS — Billing, Live Web Orders, Menu Sync, KDS & Inventory.">
-  <meta name="theme-color" content="#123325">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://www.gstatic.com; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://zevojyhbujsyieftyamz.supabase.co https://images.unsplash.com https://images.higgs.ai; connect-src 'self' blob: https://zevojyhbujsyieftyamz.supabase.co https://fonts.googleapis.com https://fonts.gstatic.com https://www.gstatic.com https://images.unsplash.com; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;">
+  <meta name="google-site-verification" content="nr_3Tg_Wc9AD5PmIZpdBaVEKqJJ6W6d8eeykfUtGG5E">
+
+  <!-- Primary SEO Meta Tags -->
+  <title>Sri Tabemashou POS | Restaurant Billing, Live Orders, KDS &amp; Table Management</title>
+  <link rel="canonical" href="https://sri-tabemashou-pos.thirumaniitsolution.info/">
+  <meta name="title" content="Sri Tabemashou POS | Restaurant Billing, Live Orders, KDS &amp; Table Management">
+  <meta name="description" content="Official Sri Tabemashou Restaurant POS terminal in Vijayawada — real-time dine-in &amp; takeaway billing, live web order sync, Kitchen Display System (KDS), table floor plan, menu manager, inventory &amp; sales analytics.">
+  <meta name="keywords" content="Sri Tabemashou, Sri Tabemashou POS, Japanese restaurant POS, Vijayawada restaurant billing, restaurant point of sale, kitchen display system, KDS, live web orders, table management, menu management, restaurant inventory">
+  <meta name="author" content="Sri Tabemashou">
+  <meta name="application-name" content="Sri Tabemashou POS">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+  <meta name="googlebot" content="index, follow">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <link rel="icon" type="image/png" href="favicon.png"/>
-  <title>Sri Tabemashou POS | Restaurant Management System</title>
+
+  <!-- Theme & Mobile Web App Meta -->
+  <meta name="theme-color" content="#053C39">
+  <meta name="msapplication-TileColor" content="#053C39">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Sri Tabemashou POS">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+  <!-- Open Graph / Social Sharing -->
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://sri-tabemashou-pos.thirumaniitsolution.info/">
+  <meta property="og:site_name" content="Sri Tabemashou POS">
+  <meta property="og:locale" content="en_IN">
+  <meta property="og:title" content="Sri Tabemashou POS — Restaurant Billing, KDS &amp; Live Order Sync">
+  <meta property="og:description" content="Unified restaurant POS for Sri Tabemashou, Vijayawada: fast billing, table floor plans, Kitchen Display System (KDS), live online orders, customer loyalty, inventory, and sales reports.">
+  <meta property="og:image" content="https://sri-tabemashou-pos.thirumaniitsolution.info/og-image.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:alt" content="Sri Tabemashou Restaurant POS Logo">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:url" content="https://sri-tabemashou-pos.thirumaniitsolution.info/">
+  <meta name="twitter:title" content="Sri Tabemashou POS | Restaurant Management System">
+  <meta name="twitter:description" content="Real-time billing, Kitchen Display System (KDS), table management, menu sync &amp; analytics for Sri Tabemashou, Vijayawada.">
+  <meta name="twitter:image" content="https://sri-tabemashou-pos.thirumaniitsolution.info/og-image.jpg">
+  <meta name="twitter:image:alt" content="Sri Tabemashou Restaurant POS">
+
+  <!-- Content Security Policy (Supabase + Firebase + Google Fonts + Flutter Web) -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; frame-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://www.gstatic.com https://www.googletagmanager.com; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://zevojyhbujsyieftyamz.supabase.co https://images.unsplash.com https://images.higgs.ai https://www.google-analytics.com https://*.google-analytics.com; connect-src 'self' blob: https://zevojyhbujsyieftyamz.supabase.co https://fonts.googleapis.com https://fonts.gstatic.com https://www.gstatic.com https://images.unsplash.com https://*.googleapis.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://*.firebaseio.com https://sri-tabemashou-pos.firebaseapp.com; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests;">
+
+  <!-- Icons & Manifest -->
+  <link rel="shortcut icon" href="favicon.ico">
+  <link rel="icon" type="image/x-icon" href="favicon.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="64x64" href="favicon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/Icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
   <link rel="manifest" href="manifest.json">
+
+  <!-- Preconnect for Faster First Paint -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://zevojyhbujsyieftyamz.supabase.co" crossorigin>
+
+  <!-- Structured Data (JSON-LD) for Search Engines -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "Sri Tabemashou POS",
+        "url": "https://sri-tabemashou-pos.thirumaniitsolution.info/",
+        "applicationCategory": "BusinessApplication",
+        "operatingSystem": "Web, Android",
+        "description": "Restaurant Point of Sale system for Sri Tabemashou featuring dine-in & takeaway billing, live web order synchronization, Kitchen Display System (KDS), table floor planning, menu management, inventory tracking, staff access control, and sales analytics.",
+        "image": "https://sri-tabemashou-pos.thirumaniitsolution.info/og-image.jpg",
+        "publisher": {
+          "@id": "#sri-tabemashou-restaurant"
+        }
+      },
+      {
+        "@type": "Restaurant",
+        "@id": "#sri-tabemashou-restaurant",
+        "name": "Sri Tabemashou",
+        "url": "https://sri-tabemashou-pos.thirumaniitsolution.info/",
+        "servesCuisine": ["Japanese", "Asian", "Sushi", "Ramen"],
+        "telephone": "+91 88859 99948",
+        "email": "sritabemashou@gmail.com",
+        "image": "https://sri-tabemashou-pos.thirumaniitsolution.info/og-image.jpg",
+        "address": {
+          "@type": "PostalAddress",
+          "streetAddress": "59A-20-11/4, Tangellamudivari Street, Gurunanak Colony",
+          "addressLocality": "Vijayawada",
+          "addressRegion": "Andhra Pradesh",
+          "postalCode": "520007",
+          "addressCountry": "IN"
+        },
+        "openingHours": "Mo-Su 11:00-23:00"
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background-color: #FAF3E8;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      color: #053C39;
+      overflow: hidden;
+    }
+
+    #pos-splash {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at 50% 35%, #FFFDF9 0%, #FAF3E8 62%, #EFE5D5 100%);
+      transition: opacity 0.35s ease, visibility 0.35s ease;
+    }
+
+    #pos-splash.hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .pos-splash-logo {
+      width: 96px;
+      height: 96px;
+      border-radius: 50%;
+      object-fit: cover;
+      border: 3px solid #C99B44;
+      box-shadow: 0 12px 28px rgba(5, 60, 57, 0.22);
+      margin-bottom: 18px;
+    }
+
+    .pos-splash-title {
+      margin: 0;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      color: #053C39;
+    }
+
+    .pos-splash-sub {
+      margin: 6px 0 22px;
+      font-size: 12px;
+      letter-spacing: 2.2px;
+      text-transform: uppercase;
+      color: #6B7B78;
+    }
+
+    .pos-splash-bar {
+      width: 168px;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(5, 60, 57, 0.14);
+      overflow: hidden;
+    }
+
+    .pos-splash-bar::after {
+      content: "";
+      display: block;
+      width: 45%;
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #053C39, #0B746B, #C99B44);
+      animation: pos-slide 1.2s ease-in-out infinite;
+    }
+
+    @keyframes pos-slide {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(300%); }
+    }
+  </style>
 </head>
-<body style="margin:0;background:#FAF4EA;">
+<body>
+  <!-- Branded Initial Loader (auto-dismissed on Flutter first frame) -->
+  <div id="pos-splash" role="status" aria-live="polite" aria-label="Loading Sri Tabemashou POS">
+    <img class="pos-splash-logo" src="og-image.jpg" alt="Sri Tabemashou Logo" width="96" height="96">
+    <h1 class="pos-splash-title">Sri Tabemashou</h1>
+    <p class="pos-splash-sub">Restaurant POS</p>
+    <div class="pos-splash-bar"></div>
+  </div>
+
+  <!-- Semantic Fallback for Search Engines & Non-JS Clients -->
+  <noscript>
+    <main style="max-width:720px;margin:40px auto;padding:24px;background:#FFFDF9;border:1px solid #E5D9C5;border-radius:16px;">
+      <h1>Sri Tabemashou POS — Restaurant Management System</h1>
+      <p>Official Point of Sale platform for <strong>Sri Tabemashou</strong> (Gurunanak Colony, Vijayawada, Andhra Pradesh).</p>
+      <ul>
+        <li>Dine-in, Takeaway &amp; Delivery Billing with instant receipt printing</li>
+        <li>Live Web Order Sync &amp; Kitchen Display System (KDS)</li>
+        <li>Interactive Table Floor Plan &amp; Reservations</li>
+        <li>Real-time Menu Management, Inventory Alerts &amp; Sales Analytics</li>
+        <li>Role-based Staff &amp; Admin Access Control</li>
+      </ul>
+      <p>Please enable JavaScript in your browser to launch the Sri Tabemashou POS terminal.</p>
+    </main>
+  </noscript>
+
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var splash = document.getElementById('pos-splash');
+      if (splash) {
+        splash.classList.add('hidden');
+        setTimeout(function () { splash.remove(); }, 400);
+      }
+    });
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

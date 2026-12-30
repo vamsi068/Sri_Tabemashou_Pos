@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../config/supabase_config.dart';
 import '../models/pos_models.dart';
 import '../services/pos_location_service.dart';
+import '../services/pos_printer_service.dart';
 import '../services/pos_supabase_service.dart';
 
 class PosController extends ChangeNotifier {
@@ -35,6 +36,8 @@ class PosController extends ChangeNotifier {
   List<String> _missingTables = const [];
   List<PosStaffMember> _staffMembers = const [];
   List<PosLoginLogEntry> _loginLogs = const [];
+  List<PosPrinterModel> _printers = const [];
+  List<PosCustomerModel> _customers = const [];
   bool _defaultPasswordBannerDismissed = false;
   String? _lastLocationNote;
 
@@ -42,6 +45,26 @@ class PosController extends ChangeNotifier {
   String _selectedOrderType = 'Dine-In';
   String _selectedTableLabel = 'T1';
   double _discountAmount = 0;
+
+  // Calendar date filter (null = all/live)
+  DateTime? _selectedDate;
+
+  // Online order loaded from Notifications into POS Cart
+  String? _loadedOrderId;
+  String? _loadedOrderNumber;
+  String _draftCustomerName = '';
+  String _draftCustomerPhone = '';
+  String _draftOrderNotes = '';
+  int _cartLoadRevision = 0;
+
+  // Auto-detected local device printers
+  List<PosDetectedPrinter> _detectedPrinters = const [
+    PosDetectedPrinter(
+      id: 'local-default',
+      name: 'Local Device Printer (Auto)',
+      transport: 'OS Default Thermal / System Printer',
+    ),
+  ];
 
   PosAuthSession? get session => _session;
   bool get isAuthenticated => _session != null;
@@ -63,6 +86,86 @@ class PosController extends ChangeNotifier {
   List<String> get missingTables => _missingTables;
   List<PosStaffMember> get staffMembers => _staffMembers;
   List<PosLoginLogEntry> get loginLogs => _loginLogs;
+  List<PosPrinterModel> get printers => _printers;
+  List<PosCustomerModel> get customers => _customers;
+
+  // Calendar date filter getters
+  DateTime? get selectedDate => _selectedDate;
+  bool get hasDateFilter => _selectedDate != null;
+
+  bool matchesSelectedDate(DateTime dt) {
+    final d = _selectedDate;
+    if (d == null) return true;
+    final local = dt.toLocal();
+    return local.year == d.year && local.month == d.month && local.day == d.day;
+  }
+
+  List<PosOrder> get ordersForSelectedDate => _selectedDate == null
+      ? _orders
+      : _orders.where((o) => matchesSelectedDate(o.createdAt)).toList();
+
+  double get totalSalesForSelectedDate => ordersForSelectedDate
+      .where((o) => o.status != 'cancelled')
+      .fold(0.0, (sum, o) => sum + o.totalAmount);
+
+  // Notifications dismissal tracking (so tapped/printed/cleared items disappear immediately)
+  final Set<String> _dismissedNotificationOrderIds = <String>{};
+  final Set<String> _dismissedInventoryAlertIds = <String>{};
+
+  // Notifications: ONLY active Web/Online orders not yet opened/paid/cleared + active inventory alerts
+  List<PosOrder> get notificationOrders => _orders
+      .where((o) =>
+          o.isWebOrder &&
+          o.status != 'completed' &&
+          o.status != 'cancelled' &&
+          o.paymentStatus != 'paid' &&
+          !_dismissedNotificationOrderIds.contains(o.id))
+      .toList();
+
+  List<PosInventoryItem> get inventoryAlerts => _inventory
+      .where((i) =>
+          (i.stockStatus == 'Low Stock' ||
+              i.stockStatus == 'Critical' ||
+              i.stockStatus == 'Out of Stock') &&
+          !_dismissedInventoryAlertIds.contains('${i.id}:${i.quantity}'))
+      .toList();
+
+  int get totalNotificationCount =>
+      notificationOrders.length + inventoryAlerts.length;
+
+  void dismissOrderNotification(String orderId) {
+    if (_dismissedNotificationOrderIds.add(orderId)) {
+      notifyListeners();
+    }
+  }
+
+  void clearAllNotifications() {
+    for (final o in notificationOrders) {
+      _dismissedNotificationOrderIds.add(o.id);
+    }
+    for (final i in inventoryAlerts) {
+      _dismissedInventoryAlertIds.add('${i.id}:${i.quantity}');
+    }
+    notifyListeners();
+  }
+
+  // Loaded order / draft cart fields
+  String? get loadedOrderId => _loadedOrderId;
+  String? get loadedOrderNumber => _loadedOrderNumber;
+  String get draftCustomerName => _draftCustomerName;
+  String get draftCustomerPhone => _draftCustomerPhone;
+  String get draftOrderNotes => _draftOrderNotes;
+  int get cartLoadRevision => _cartLoadRevision;
+
+  // Local device auto-detected printers
+  List<PosDetectedPrinter> get detectedPrinters => _detectedPrinters;
+  PosDetectedPrinter get activeLocalPrinter => _detectedPrinters.isNotEmpty
+      ? _detectedPrinters.first
+      : const PosDetectedPrinter(
+          id: 'local-default',
+          name: 'Local Device Printer (Auto)',
+          transport: 'OS Default Thermal / System Printer',
+        );
 
   List<PosOrder> get webOrders => _orders.where((o) => o.isWebOrder).toList();
   int get newOrderCount => _orders.where((o) => o.status == 'pending').length;
@@ -84,12 +187,19 @@ class PosController extends ChangeNotifier {
 
   double get billSubtotal => _bill.values.fold(0.0, (s, l) => s + l.lineTotal);
   double get billServiceCharge =>
-      _selectedOrderType == 'Dine-In' ? (billSubtotal * (_settings.serviceChargeRate / 100.0)) : 0.0;
+      (_selectedOrderType == 'Dine-In' && _settings.enableServiceCharge)
+          ? (billSubtotal * (_settings.serviceChargeRate / 100.0))
+          : 0.0;
+  double get billPackagingFee =>
+      (_selectedOrderType == 'Takeaway' && _settings.enablePackagingFee && _bill.isNotEmpty)
+          ? _settings.takeawayPackagingFee
+          : 0.0;
   double get billTax => _settings.enableGst && !_settings.pricesIncludeTax
       ? ((billSubtotal - _discountAmount).clamp(0.0, double.infinity) * (_settings.gstRate / 100.0))
       : 0.0;
   double get billGrandTotal =>
-      (billSubtotal - _discountAmount + billServiceCharge + billTax).clamp(0.0, double.infinity);
+      (billSubtotal - _discountAmount + billServiceCharge + billPackagingFee + billTax)
+          .clamp(0.0, double.infinity);
 
   Future<void> signIn({
     required String email,
@@ -251,7 +361,10 @@ class PosController extends ChangeNotifier {
       _missingTables = snap.missingTables;
       _staffMembers = snap.staffMembers;
       _loginLogs = snap.loginLogs;
+      _printers = snap.printers;
+      _customers = snap.customers;
       _lastSyncedAt = DateTime.now();
+      unawaited(detectLocalPrinters());
     } catch (e) {
       _errorMessage = e.toString();
     } finally {
@@ -304,10 +417,151 @@ class PosController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setSelectedDate(DateTime? date) {
+    _selectedDate = date == null ? null : DateTime(date.year, date.month, date.day);
+    notifyListeners();
+  }
+
+  void clearSelectedDate() {
+    if (_selectedDate == null) return;
+    _selectedDate = null;
+    notifyListeners();
+  }
+
+  Future<void> detectLocalPrinters() async {
+    try {
+      final list = await PosPrinterService.detectLocalPrinters();
+      if (list.isNotEmpty) {
+        _detectedPrinters = list;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<PosDetectedPrinter?> pairLocalHardwarePrinter() async {
+    final paired = await PosPrinterService.pairHardwarePrinter();
+    await detectLocalPrinters();
+    return paired;
+  }
+
+  /// Loads an online/live order (e.g. tapped from Bell Notifications) directly into the POS Cart
+  /// and immediately removes it from Notifications so it won't clutter the bell.
+  void loadOrderIntoCart(PosOrder order) {
+    _dismissedNotificationOrderIds.add(order.id);
+    _bill.clear();
+    _discountAmount = order.discountAmount;
+    _loadedOrderId = order.id;
+    _loadedOrderNumber = order.orderNumber;
+    _draftCustomerName = order.customerName;
+    _draftCustomerPhone = order.customerPhone;
+    _draftOrderNotes = order.notes;
+
+    final lowerType = order.orderType.toLowerCase();
+    if (lowerType.contains('takeaway') || lowerType.contains('pickup')) {
+      _selectedOrderType = 'Takeaway';
+    } else if (lowerType.contains('delivery') || lowerType.contains('online')) {
+      _selectedOrderType = 'Delivery';
+    } else {
+      _selectedOrderType = 'Dine-In';
+    }
+    if (order.tableLabel.isNotEmpty) {
+      _selectedTableLabel = order.tableLabel;
+    }
+
+    for (var i = 0; i < order.items.length; i++) {
+      final line = order.items[i];
+      final matched = _menuItems
+          .where((m) =>
+              (line.id.isNotEmpty && m.id == line.id) ||
+              m.name.toLowerCase() == line.name.toLowerCase())
+          .firstOrNull;
+      final menuItem = matched ??
+          PosMenuItem(
+            id: line.id.isNotEmpty ? line.id : 'ORD-ITEM-$i',
+            name: line.name,
+            category: 'Online Order',
+            price: line.unitPrice,
+            description: '',
+            imageUrl: '',
+            isVeg: false,
+            isAvailable: true,
+            isBestseller: false,
+            badge: 'ONLINE',
+            serves: '',
+            spiceLevel: 0,
+            sortOrder: 999,
+          );
+      final existing = _bill[menuItem.id];
+      _bill[menuItem.id] = existing != null
+          ? existing.copyWith(qty: (existing.qty + line.qty).clamp(1, 50))
+          : BillingLine(item: menuItem, qty: line.qty.clamp(1, 50));
+    }
+
+    _cartLoadRevision++;
+    notifyListeners();
+  }
+
   void clearBill() {
     _bill.clear();
     _discountAmount = 0;
+    _loadedOrderId = null;
+    _loadedOrderNumber = null;
+    _draftCustomerName = '';
+    _draftCustomerPhone = '';
+    _draftOrderNotes = '';
+    _cartLoadRevision++;
     notifyListeners();
+  }
+
+  PosPrintBillData buildCurrentBillPrintData({
+    required String customerName,
+    required String customerPhone,
+    required String paymentMethod,
+    required int guestCount,
+    String notes = '',
+    bool isPaid = true,
+    String? overrideOrderNumber,
+  }) {
+    final now = DateTime.now();
+    final orderNum = overrideOrderNumber ??
+        _loadedOrderNumber ??
+        '#ST-${(now.millisecondsSinceEpoch % 10000).toString().padLeft(4, '0')}';
+    return PosPrintBillData(
+      brandName: _profile.brandName,
+      address: _profile.address,
+      phone: _profile.phonePrimary,
+      gstin: _settings.gstRegistrationNo,
+      receiptHeader: _settings.receiptHeader,
+      paperSize: _settings.receiptPaperSize,
+      copies: _settings.printCopies,
+      orderNumber: orderNum,
+      orderType: _selectedOrderType,
+      tableLabel: _selectedOrderType == 'Dine-In' ? _selectedTableLabel : '',
+      guestCount: guestCount,
+      customerName: customerName.trim(),
+      customerPhone: customerPhone.trim(),
+      notes: notes.trim(),
+      paymentMethod: paymentMethod,
+      isPaid: isPaid,
+      createdAt: now,
+      items: _bill.values
+          .map((l) => PosPrintLineItem(
+                name: l.item.name,
+                qty: l.qty,
+                unitPrice: l.item.price,
+                lineTotal: l.lineTotal,
+              ))
+          .toList(),
+      subtotal: billSubtotal,
+      serviceCharge: billServiceCharge,
+      packagingFee: billPackagingFee,
+      taxAmount: billTax,
+      discountAmount: _discountAmount,
+      grandTotal: billGrandTotal,
+      cashierName: _session?.displayName ?? 'Admin',
+      gstRate: _settings.gstRate,
+      serviceChargeRate: _settings.serviceChargeRate,
+    );
   }
 
   Future<String> uploadDishImage({
@@ -322,16 +576,26 @@ class PosController extends ChangeNotifier {
     );
   }
 
-  Future<void> placePosOrder({
+  Future<PosPrintBillData> placePosOrder({
     required String customerName,
     required String customerPhone,
     required String paymentMethod,
+    int guestCount = 2,
     String notes = '',
     bool markPaid = true,
   }) async {
     if (_bill.isEmpty) {
       throw const PosApiException('Add at least one dish to the bill first.');
     }
+
+    final printData = buildCurrentBillPrintData(
+      customerName: customerName,
+      customerPhone: customerPhone,
+      paymentMethod: paymentMethod,
+      guestCount: guestCount,
+      notes: notes,
+      isPaid: markPaid,
+    );
 
     final items = _bill.values
         .map((l) => PosOrderItem(
@@ -345,22 +609,33 @@ class PosController extends ChangeNotifier {
     final total = billGrandTotal;
     final table = _selectedOrderType == 'Dine-In' ? _selectedTableLabel : '';
 
-    await _service.createPosOrder(
-      customerName: customerName,
-      customerPhone: customerPhone,
-      items: items,
-      subtotalAmount: billSubtotal,
-      serviceCharge: billServiceCharge,
-      taxAmount: billTax,
-      discountAmount: _discountAmount,
-      totalAmount: total,
-      orderType: _selectedOrderType,
-      tableLabel: table,
-      paymentMethod: paymentMethod,
-      paymentStatus: markPaid ? 'paid' : 'unpaid',
-      status: 'pending',
-      notes: notes,
-    );
+    if (_loadedOrderId != null) {
+      // Loaded online order from Bell Notifications: mark paid & move to kitchen!
+      _dismissedNotificationOrderIds.add(_loadedOrderId!);
+      await _service.updateOrderStatus(
+        _loadedOrderId!,
+        status: markPaid ? 'preparing' : 'pending',
+        paymentMethod: paymentMethod,
+        paymentStatus: markPaid ? 'paid' : 'unpaid',
+      );
+    } else {
+      await _service.createPosOrder(
+        customerName: customerName,
+        customerPhone: customerPhone,
+        items: items,
+        subtotalAmount: billSubtotal,
+        serviceCharge: billServiceCharge,
+        taxAmount: billTax,
+        discountAmount: _discountAmount,
+        totalAmount: total,
+        orderType: _selectedOrderType,
+        tableLabel: table,
+        paymentMethod: paymentMethod,
+        paymentStatus: markPaid ? 'paid' : 'unpaid',
+        status: 'pending',
+        notes: notes,
+      );
+    }
 
     if (table.isNotEmpty) {
       final matching = _tables.where((t) => t.label == table).firstOrNull;
@@ -369,7 +644,7 @@ class PosController extends ChangeNotifier {
           await _service.updateTableStatus(
             tableId: matching.id,
             status: markPaid ? 'Billed' : 'Occupied',
-            guestCount: matching.guestCount > 0 ? matching.guestCount : 2,
+            guestCount: guestCount > 0 ? guestCount : 2,
             activeOrderRef: customerName.isEmpty ? 'POS Order' : customerName,
             activeAmount: total,
           );
@@ -379,6 +654,7 @@ class PosController extends ChangeNotifier {
 
     clearBill();
     await loadAll();
+    return printData;
   }
 
   Future<void> saveMenuItem(PosMenuItem item) async {
@@ -417,6 +693,10 @@ class PosController extends ChangeNotifier {
     required int guestCount,
     String activeOrderRef = '',
     double activeAmount = 0,
+    String? assignedServer,
+    String? reservationName,
+    String? reservationTime,
+    String? reservationNotes,
   }) async {
     await _service.updateTableStatus(
       tableId: table.id,
@@ -424,12 +704,42 @@ class PosController extends ChangeNotifier {
       guestCount: guestCount,
       activeOrderRef: activeOrderRef,
       activeAmount: activeAmount,
+      assignedServer: assignedServer,
+      reservationName: reservationName,
+      reservationTime: reservationTime,
+      reservationNotes: reservationNotes,
     );
+    await loadAll();
+  }
+
+  Future<void> saveTable(PosTableModel table) async {
+    await _service.upsertTable(table);
+    await loadAll();
+  }
+
+  Future<void> savePrinter(PosPrinterModel printer) async {
+    if (!isAdmin) {
+      throw const PosApiException('Only Admin can manage printers.');
+    }
+    await _service.upsertPrinter(printer);
+    await loadAll();
+  }
+
+  Future<void> deletePrinter(String id) async {
+    if (!isAdmin) {
+      throw const PosApiException('Only Admin can delete printers.');
+    }
+    await _service.deletePrinter(id);
     await loadAll();
   }
 
   Future<void> saveInventoryItem(PosInventoryItem item) async {
     await _service.upsertInventoryItem(item);
+    await loadAll();
+  }
+
+  Future<void> saveCustomer(PosCustomerModel customer) async {
+    await _service.upsertCustomer(customer);
     await loadAll();
   }
 

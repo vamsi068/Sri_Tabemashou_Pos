@@ -2,53 +2,67 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 abstract final class PosColors {
-  static const sidebarDeep = Color(0xFF0E2C1F);
-  static const sidebar = Color(0xFF143828);
-  static const emerald = Color(0xFF173D2B);
-  static const emeraldLight = Color(0xFF21523A);
-  static const gold = Color(0xFFC8A054);
-  static const goldLight = Color(0xFFE0C281);
-  static const goldDark = Color(0xFF9F7A34);
+  // Unified Japanese Washi Cream + Deep Forest Pine-Teal POS Theme
+  static const sidebarDeep = Color(0xFF053C39);
+  static const sidebar = Color(0xFF074E4A);
+  static const emerald = Color(0xFF0B746B);
+  static const emeraldLight = Color(0xFF148E84);
+  static const tealSoft = Color(0xFFE5F3F1);
+  static const tealBorder = Color(0xFFBCDAD5);
 
-  static const canvas = Color(0xFFFAF4EA);
+  // Brushed Antique Gold & Sakura accents
+  static const gold = Color(0xFFC99B44);
+  static const goldLight = Color(0xFFEDD496);
+  static const goldDark = Color(0xFF9C7224);
+  static const sakuraBg = Color(0xFFFDECE9);
+  static const sakuraAccent = Color(0xFFE8938B);
+  static const activePillCream = Color(0xFFFDF3E1);
+
+  // Warm Washi Paper Canvas & Crisp Ivory Cards
+  static const canvas = Color(0xFFFAF3E8);
   static const surface = Color(0xFFFFFDF9);
-  static const surfaceWarm = Color(0xFFF6EFE2);
-  static const border = Color(0xFFE5D9C3);
-  static const borderLight = Color(0xFFEEE5D5);
+  static const surfaceWarm = Color(0xFFF7EFE2);
+  static const border = Color(0xFFEAE0D2);
+  static const borderLight = Color(0xFFF2EAE0);
 
-  static const ink = Color(0xFF1A251F);
-  static const body = Color(0xFF4F5A52);
-  static const muted = Color(0xFF818B83);
+  // Sumi Ink Typography
+  static const ink = Color(0xFF172B2A);
+  static const body = Color(0xFF4B605F);
+  static const muted = Color(0xFF7D908E);
 
-  static const successBg = Color(0xFFE3F2E7);
-  static const successText = Color(0xFF1E6E3E);
-  static const warningBg = Color(0xFFFCF1D6);
-  static const warningText = Color(0xFF9A6A16);
-  static const dangerBg = Color(0xFFFBE4E2);
-  static const dangerText = Color(0xFFB3322B);
-  static const infoBg = Color(0xFFE4EFF6);
-  static const infoText = Color(0xFF1E5D84);
+  // Semantic Status Tokens
+  static const successBg = Color(0xFFE3F5ED);
+  static const successText = Color(0xFF12805C);
+  static const warningBg = Color(0xFFFEF3DC);
+  static const warningText = Color(0xFFC47B15);
+  static const dangerBg = Color(0xFFFDE9E6);
+  static const dangerText = Color(0xFFD6453A);
+  static const infoBg = Color(0xFFE5F1F8);
+  static const infoText = Color(0xFF196791);
+  static const neutralBg = Color(0xFFF2ECE3);
+  static const neutralText = Color(0xFF5D6D6C);
 }
 
 abstract final class PosText {
   static TextStyle display(
     double size, {
-    Color color = PosColors.emerald,
-    FontWeight weight = FontWeight.w500,
-    double height = 1.1,
+    Color color = PosColors.ink,
+    FontWeight weight = FontWeight.w700,
+    double height = 1.15,
   }) =>
       GoogleFonts.playfairDisplay(
         fontSize: size,
         fontWeight: weight,
         color: color,
         height: height,
+        letterSpacing: size >= 24 ? -0.3 : -0.1,
       );
 
   static TextStyle body(
     double size, {
     Color color = PosColors.body,
     FontWeight weight = FontWeight.w400,
-    double height = 1.45,
+    double height = 1.4,
     double? letterSpacing,
   }) =>
       GoogleFonts.inter(
