@@ -200,7 +200,11 @@ class _PosLoginPageState extends State<PosLoginPage> {
                               children: [
                                 Expanded(
                                     flex: 5,
-                                    child: _buildLeftArtwork(isWide: true)),
+                                    child: ConstrainedBox(
+                                      constraints:
+                                          const BoxConstraints(minHeight: 540),
+                                      child: _buildLeftArtwork(isWide: true),
+                                    )),
                                 Expanded(
                                     flex: 5, child: _buildRightWashiForm()),
                               ],
@@ -233,21 +237,23 @@ class _PosLoginPageState extends State<PosLoginPage> {
         fit: StackFit.expand,
         children: [
           Container(color: PosColors.sidebarDeep),
-          Image.asset(
-            _leftArtworkAsset,
-            fit: BoxFit.cover,
-            errorBuilder: (_, _, _) => Container(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [PosColors.sidebarDeep, PosColors.emerald],
+          Positioned.fill(
+            child: Image.asset(
+              _leftArtworkAsset,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => Container(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [PosColors.sidebarDeep, PosColors.emerald],
+                  ),
                 ),
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                'Sri Tabemashou',
-                style: PosText.display(28, color: Colors.white),
+                alignment: Alignment.center,
+                child: Text(
+                  'Sri Tabemashou',
+                  style: PosText.display(28, color: Colors.white),
+                ),
               ),
             ),
           ),
@@ -284,6 +290,7 @@ class _PosLoginPageState extends State<PosLoginPage> {
 
   Widget _buildRightWashiForm() {
     return Stack(
+      fit: StackFit.passthrough,
       children: [
         // Subtle warm Washi cream paper with delicate Sakura petals & Seigaiha waves
         Positioned.fill(
@@ -302,8 +309,9 @@ class _PosLoginPageState extends State<PosLoginPage> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 42, vertical: 44),
+          padding: const EdgeInsets.symmetric(horizontal: 42, vertical: 34),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -328,7 +336,7 @@ class _PosLoginPageState extends State<PosLoginPage> {
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Text(
                 'Sign In',
                 style: PosText.display(32,
@@ -350,7 +358,7 @@ class _PosLoginPageState extends State<PosLoginPage> {
                   ],
                 ),
               ),
-              const SizedBox(height: 26),
+              const SizedBox(height: 22),
               Text(
                 'Email',
                 style: PosText.body(12.5,
@@ -520,7 +528,7 @@ class _PosLoginPageState extends State<PosLoginPage> {
                         ),
                 ),
               ),
-              const SizedBox(height: 22),
+              const SizedBox(height: 18),
               Wrap(
                 alignment: WrapAlignment.center,
                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -537,7 +545,7 @@ class _PosLoginPageState extends State<PosLoginPage> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [

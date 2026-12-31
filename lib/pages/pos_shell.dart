@@ -12,6 +12,7 @@ import 'menus_page.dart';
 import 'orders_page.dart';
 import 'reports_page.dart';
 import 'settings_page.dart';
+import 'staff_page.dart';
 import 'tables_page.dart';
 
 class _NavItemDef {
@@ -54,15 +55,20 @@ class _PosShellState extends State<PosShell> {
         Icons.inventory_2_outlined),
     _NavItemDef('Reports', 'Sales performance, GST summary & insights',
         Icons.bar_chart_rounded),
-    _NavItemDef('Staff', 'Manage staff logins, roles & Wi-Fi/GPS access',
+    _NavItemDef('Staff',
+        'Manage team members, attendance, shifts, roles, payroll & performance.',
         Icons.badge_outlined),
     _NavItemDef('Settings',
-        'Manage restaurant, receipts, tax, devices & team access',
+        'Manage restaurant, receipts, tax, devices & team access.',
         Icons.settings_outlined),
   ];
 
   int _selectedIndex = 0;
   bool _showPosTablesView = false;
+  String _settingsInitialSection = 'Restaurant';
+  String? _openCustomerName;
+  String? _openCustomerPhone;
+  int _openCustomerNonce = 0;
   final _searchCtrl = TextEditingController();
   String _searchQuery = '';
   DateTime _now = DateTime.now();
@@ -83,9 +89,23 @@ class _PosShellState extends State<PosShell> {
     super.dispose();
   }
 
-  void _goTo(int index, {bool showTables = false}) => setState(() {
+  void _openCustomerProfileFromOrder(String name, String phone) {
+    setState(() {
+      _openCustomerName = name;
+      _openCustomerPhone = phone;
+      _openCustomerNonce++;
+      _selectedIndex = 5;
+      _showPosTablesView = false;
+    });
+  }
+
+  void _goTo(int index, {bool showTables = false, String? settingsSection}) =>
+      setState(() {
         _selectedIndex = index;
         _showPosTablesView = index == 1 ? showTables : false;
+        if (index == 9) {
+          _settingsInitialSection = settingsSection ?? 'Restaurant';
+        }
       });
 
   String _greeting() {
@@ -564,7 +584,8 @@ class _PosShellState extends State<PosShell> {
                             text:
                                 'Using the default 1-time Admin password. Keep it or change it anytime in Settings.',
                             actionLabel: 'Change Password',
-                            onAction: () => _goTo(9),
+                            onAction: () =>
+                                _goTo(9, settingsSection: 'General'),
                             onDismiss: c.dismissDefaultPasswordTip,
                           ),
                         if (c.errorMessage != null)
@@ -695,8 +716,6 @@ class _PosShellState extends State<PosShell> {
                   itemBuilder: (_, idx) {
                     final item = _navItems[idx];
                     final active = _selectedIndex == idx;
-                    final orderBadge =
-                        idx == 2 && c.newOrderCount > 0 ? c.newOrderCount : null;
                     final showKdsDot = idx == 4 && activeKdsCount > 0;
 
                     return Padding(
@@ -775,24 +794,7 @@ class _PosShellState extends State<PosShell> {
                                   ),
                                 ),
                               ),
-                              if (orderBadge != null)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 7, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: PosColors.dangerText,
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Text(
-                                    '$orderBadge',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                )
-                              else if (showKdsDot)
+                              if (showKdsDot)
                                 Container(
                                   width: 7,
                                   height: 7,
@@ -913,7 +915,9 @@ class _PosShellState extends State<PosShell> {
                       ? '${_greeting()}, ${c.session?.displayName ?? 'Admin'}'
                       : (_selectedIndex == 1
                           ? (_showPosTablesView ? 'Tables' : 'POS Billing')
-                          : activeNav.label),
+                          : (_selectedIndex == 8
+                              ? 'Staff & Roles'
+                              : activeNav.label)),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: PosText.display(isCompact ? 24 : 30,
@@ -1392,18 +1396,34 @@ class _PosShellState extends State<PosShell> {
           controller: c,
           searchQuery: _searchQuery,
           onNewOrder: () => _goTo(1),
+          onOpenCustomer: _openCustomerProfileFromOrder,
         ),
-      3 => PosMenusPage(controller: c, searchQuery: _searchQuery),
+      3 => PosMenusPage(
+          controller: c,
+          searchQuery: _searchQuery,
+          onViewPosTerminal: () => _goTo(1),
+        ),
       4 => PosKdsPage(controller: c, searchQuery: _searchQuery),
       5 => PosCustomersPage(
           controller: c,
           searchQuery: _searchQuery,
           onNewOrderForCustomer: () => _goTo(1),
+          openCustomerName: _openCustomerName,
+          openCustomerPhone: _openCustomerPhone,
+          openCustomerNonce: _openCustomerNonce,
         ),
       6 => PosInventoryPage(controller: c, searchQuery: _searchQuery),
       7 => PosReportsPage(controller: c),
-      8 => PosSettingsPage(controller: c, initialSection: 'Staff'),
-      _ => PosSettingsPage(controller: c, initialSection: 'All'),
+      8 => PosStaffPage(
+          controller: c,
+          searchQuery: _searchQuery,
+          onOpenSecuritySettings: () => _goTo(9, settingsSection: 'General'),
+        ),
+      _ => PosSettingsPage(
+          controller: c,
+          initialSection: _settingsInitialSection,
+          onManageStaff: () => _goTo(8),
+        ),
     };
   }
 }

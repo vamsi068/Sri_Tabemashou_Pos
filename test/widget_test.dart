@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:sri_tabemashou_pos/main.dart';
 import 'package:sri_tabemashou_pos/models/pos_models.dart';
 import 'package:sri_tabemashou_pos/services/pos_location_service.dart';
+import 'package:sri_tabemashou_pos/services/pos_session_storage_stub.dart';
 import 'package:sri_tabemashou_pos/services/pos_supabase_service.dart';
 import 'package:sri_tabemashou_pos/state/pos_controller.dart';
 
@@ -260,7 +261,7 @@ void main() {
     expect(find.text('Sign Out'), findsOneWidget);
     await tester.tap(find.text('Account & Settings'));
     await tester.pumpAndSettle();
-    expect(find.text('Restaurant Profile'), findsOneWidget);
+    expect(find.text('Restaurant Information'), findsOneWidget);
 
     // Calendar date filtering updates ordersForSelectedDate
     controller.setSelectedDate(DateTime(2020, 1, 1));
@@ -321,15 +322,51 @@ void main() {
       if (label == 'Customers') {
         expect(find.text('Customer List'), findsOneWidget);
         expect(find.text('Priya Sharma'), findsAtLeastNWidgets(1));
+        // Tapping customer opens full Customer Profile View
+        await tester.tap(find.text('Priya Sharma').first);
+        await tester.pumpAndSettle();
+        expect(find.text('Back to Customer Directory'), findsOneWidget);
+        expect(find.text('Order Summary'), findsOneWidget);
+        expect(find.text('Loyalty Summary'), findsOneWidget);
+        expect(find.text('Favorite Items'), findsOneWidget);
+        expect(find.text('Customer Lifetime Value'), findsOneWidget);
+        await tester.tap(find.text('Back to Customer Directory'));
+        await tester.pumpAndSettle();
+        expect(find.text('Customer List'), findsOneWidget);
+      }
+      if (label == 'Reports') {
+        expect(find.text('Custom'), findsOneWidget);
+        expect(find.text('Compare to:'), findsOneWidget);
+        expect(find.text('Export PDF'), findsOneWidget);
+        expect(find.text('Export Excel'), findsOneWidget);
       }
       if (label == 'Staff') {
-        expect(find.text('Staff Accounts & Roles'), findsOneWidget);
+        expect(find.text('All Staff'), findsAtLeastNWidgets(1));
+        expect(find.text('Attendance Today'), findsOneWidget);
+        expect(find.text('Shifts'), findsOneWidget);
+        expect(find.text('Payroll'), findsAtLeastNWidgets(1));
+        expect(find.text('Leave & Performance'), findsOneWidget);
+        expect(find.text('Roles & Permissions'), findsAtLeastNWidgets(1));
+        expect(find.text("Today's Shifts"), findsOneWidget);
+        expect(find.text('Add New Staff'), findsOneWidget);
       }
       if (label == 'Settings') {
-        expect(find.text('Restaurant Profile'), findsOneWidget);
+        expect(find.text('Restaurant Information'), findsOneWidget);
+        expect(find.text('Opening Hours'), findsOneWidget);
+        expect(find.text('Printer & Receipts'), findsOneWidget);
         expect(find.text('Kitchen Printer 01'), findsOneWidget);
+        expect(find.text('System & Devices'), findsOneWidget);
+        expect(find.text('Reset Data'), findsOneWidget);
+        expect(find.text('Undo Reset'), findsOneWidget);
+        await tester.tap(find.text('Reset Data'));
+        await tester.pumpAndSettle();
+        expect(find.text('Reset All POS Data'), findsOneWidget);
+        expect(find.text('Save data in Undo (Allow restore later)'), findsOneWidget);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('General').first);
+        await tester.pumpAndSettle();
         expect(find.text('Admin Account & Password'), findsOneWidget);
-        expect(find.text('Staff Accounts & Roles'), findsOneWidget);
         expect(find.text('Staff Login Security (Wi-Fi & GPS)'), findsOneWidget);
       }
     }
@@ -514,5 +551,186 @@ void main() {
     expect(allowedStaffController.isAuthenticated, isTrue);
     expect(allowedStaffController.isAdmin, isFalse);
     expect(allowedStaffController.session?.verifiedBy, contains('Restaurant GPS'));
+  });
+
+  test(
+      'Session persists across tab close/reload with automatic token refresh until explicit signOut',
+      () async {
+    bool refreshedCalled = false;
+    final sharedStorage = InMemoryPosSessionStorage();
+
+    final mockClient = MockClient((req) async {
+      final path = req.url.path;
+      if (req.method == 'POST' && path.endsWith('/auth/v1/token')) {
+        final grant = req.url.queryParameters['grant_type'];
+        if (grant == 'refresh_token') {
+          refreshedCalled = true;
+          return _json({
+            'access_token': 'refreshed-jwt-token',
+            'refresh_token': 'rotated-refresh-token',
+          });
+        }
+        return _json({
+          'access_token': 'initial-jwt-token',
+          'refresh_token': 'initial-refresh-token',
+          'user': {
+            'id': 'uid-admin',
+            'email': 'sritabemashou@gmail.com',
+            'user_metadata': {'full_name': 'Admin'},
+          },
+        });
+      }
+      if (path.endsWith('/rpc/pos_verify_login_access')) {
+        return _json({
+          'allowed': true,
+          'role': 'admin',
+          'full_name': 'Admin',
+          'job_title': 'Owner / Admin',
+          'password_changed': true,
+          'verified_by': 'Admin • Unrestricted Anywhere',
+        });
+      }
+      if (path.endsWith('/auth/v1/logout')) return http.Response('', 204);
+      return _json([]);
+    });
+
+    // 1. User logs in on this device -> session saved to storage
+    final firstSessionCtrl = PosController(
+      service: PosSupabaseService(client: mockClient),
+      sessionStorage: sharedStorage,
+      enableAutoPolling: false,
+      autoRestoreSession: false,
+    );
+    addTearDown(firstSessionCtrl.dispose);
+
+    await firstSessionCtrl.signIn(
+      email: 'sritabemashou@gmail.com',
+      password: 'Vamsi@2328',
+    );
+    expect(firstSessionCtrl.isAuthenticated, isTrue);
+    expect(sharedStorage.read(), isNotNull);
+
+    // 2. Simulate closing tab / reloading browser -> brand new controller restores & refreshes automatically
+    final reloadedCtrl = PosController(
+      service: PosSupabaseService(client: mockClient),
+      sessionStorage: sharedStorage,
+      enableAutoPolling: false,
+      autoRestoreSession: false,
+    );
+    addTearDown(reloadedCtrl.dispose);
+
+    await reloadedCtrl.restoreSession();
+    expect(reloadedCtrl.isAuthenticated, isTrue);
+    expect(refreshedCalled, isTrue);
+    expect(reloadedCtrl.session?.accessToken, 'refreshed-jwt-token');
+    expect(reloadedCtrl.session?.refreshToken, 'rotated-refresh-token');
+
+    // 3. Explicit Logout clears stored session -> next reload shows Login screen
+    reloadedCtrl.signOut();
+    expect(reloadedCtrl.isAuthenticated, isFalse);
+    expect(sharedStorage.read(), isNull);
+
+    final afterLogoutCtrl = PosController(
+      service: PosSupabaseService(client: mockClient),
+      sessionStorage: sharedStorage,
+      enableAutoPolling: false,
+      autoRestoreSession: false,
+    );
+    addTearDown(afterLogoutCtrl.dispose);
+    await afterLogoutCtrl.restoreSession();
+    expect(afterLogoutCtrl.isAuthenticated, isFalse);
+  });
+
+  test('Settings Reset Data saves Undo backup ONLY when selected and restores all data on Undo Reset',
+      () async {
+    final undoStorage = InMemoryPosSessionStorage();
+    List<Map<String, dynamic>> menuStore = [
+      {
+        'id': 'ITEM-1',
+        'name': 'Chilli Prawns',
+        'category': 'Indo-Chinese',
+        'price': 269.0,
+        'description': 'Crispy spiced prawns',
+        'image_url': '',
+        'is_veg': false,
+        'is_available': true,
+        'is_bestseller': true,
+        'badge': '',
+        'serves': 'Serves 2',
+        'spice_level': 2,
+        'sort_order': 1,
+      },
+    ];
+    List<Map<String, dynamic>> savedBackup = [];
+
+    final mockClient = MockClient((req) async {
+      final path = req.url.path;
+      if (path.endsWith('/rpc/pos_admin_reset_all_data')) {
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        final saveUndo = body['p_save_undo'] == true;
+        if (saveUndo) {
+          savedBackup = List<Map<String, dynamic>>.from(menuStore);
+        } else {
+          savedBackup = [];
+        }
+        menuStore = [];
+        return _json({'saved_undo': saveUndo, 'record_count': savedBackup.length});
+      }
+      if (path.endsWith('/rpc/pos_admin_undo_reset')) {
+        if (savedBackup.isEmpty) {
+          return _json({'message': 'No Undo backup available'}, 404);
+        }
+        menuStore = List<Map<String, dynamic>>.from(savedBackup);
+        savedBackup = [];
+        return _json({'restored': true, 'record_count': menuStore.length});
+      }
+      if (path.endsWith('/pos_undo_backups')) {
+        if (savedBackup.isEmpty) return _json([]);
+        return _json([
+          {
+            'id': 'latest',
+            'record_count': savedBackup.length,
+            'created_at': DateTime.now().toUtc().toIso8601String(),
+          }
+        ]);
+      }
+      if (path.endsWith('/menu_items')) return _json(menuStore);
+      return _json([]);
+    });
+
+    final ctrl = PosController(
+      service: PosSupabaseService(client: mockClient),
+      undoStorage: undoStorage,
+      enableAutoPolling: false,
+      autoRestoreSession: false,
+    );
+    addTearDown(ctrl.dispose);
+
+    await ctrl.attachSessionForTest(const PosAuthSession(
+      accessToken: 'jwt-admin',
+      refreshToken: 'ref-admin',
+      email: 'sritabemashou@gmail.com',
+      displayName: 'Admin',
+      role: 'admin',
+      roleLabel: 'Admin • Unrestricted',
+    ));
+    expect(ctrl.menuItems.length, 1);
+    expect(ctrl.hasUndoBackup, isFalse);
+
+    // Case 1: Reset WITH Undo selected -> wipes data AND stores backup
+    await ctrl.resetAllPosData(saveUndo: true);
+    expect(ctrl.menuItems, isEmpty);
+    expect(ctrl.hasUndoBackup, isTrue);
+
+    // Press Undo Reset -> all data comes back!
+    await ctrl.undoLastReset();
+    expect(ctrl.menuItems.length, 1);
+    expect(ctrl.menuItems.first.name, 'Chilli Prawns');
+    expect(ctrl.hasUndoBackup, isFalse);
+
+    // Case 2: Reset WITHOUT Undo selected -> wipes data permanently, NO Undo stored
+    await ctrl.resetAllPosData(saveUndo: false);
+    expect(ctrl.menuItems, isEmpty);
+    expect(ctrl.hasUndoBackup, isFalse);
   });
 }

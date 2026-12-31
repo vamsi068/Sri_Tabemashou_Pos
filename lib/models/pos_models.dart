@@ -58,6 +58,39 @@ class PosAuthSession {
       needsSecuritySqlSetup: needsSecuritySqlSetup ?? this.needsSecuritySqlSetup,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'access_token': accessToken,
+        'refresh_token': refreshToken,
+        'email': email,
+        'display_name': displayName,
+        'role_label': roleLabel,
+        'user_id': userId,
+        'role': role,
+        'job_title': jobTitle,
+        'password_changed': passwordChanged,
+        'client_ip': clientIp,
+        'verified_by': verifiedBy,
+        'needs_security_sql_setup': needsSecuritySqlSetup,
+      };
+
+  factory PosAuthSession.fromJson(Map<String, dynamic> json) {
+    return PosAuthSession(
+      accessToken: (json['access_token'] ?? '').toString(),
+      refreshToken: (json['refresh_token'] ?? '').toString(),
+      email: (json['email'] ?? '').toString(),
+      displayName: (json['display_name'] ?? 'Admin').toString(),
+      roleLabel: (json['role_label'] ?? 'Admin • Unrestricted').toString(),
+      userId: (json['user_id'] ?? '').toString(),
+      role: (json['role'] ?? 'staff').toString(),
+      jobTitle: (json['job_title'] ?? 'Staff').toString(),
+      passwordChanged: (json['password_changed'] as bool?) ?? true,
+      clientIp: (json['client_ip'] ?? '').toString(),
+      verifiedBy: (json['verified_by'] ?? '').toString(),
+      needsSecuritySqlSetup:
+          (json['needs_security_sql_setup'] as bool?) ?? false,
+    );
+  }
 }
 
 class PosStaffMember {
@@ -989,4 +1022,139 @@ class BillingLine {
 
   double get lineTotal => item.price * qty;
   BillingLine copyWith({int? qty}) => BillingLine(item: item, qty: qty ?? this.qty);
+}
+
+class PosUndoBackupMeta {
+  const PosUndoBackupMeta({
+    required this.recordCount,
+    this.createdAt,
+  });
+
+  final int recordCount;
+  final DateTime? createdAt;
+}
+
+class PosStaffAttendanceRecord {
+  const PosStaffAttendanceRecord({
+    required this.id,
+    required this.staffUserId,
+    required this.attendanceDate,
+    required this.checkInLabel,
+    required this.status,
+    required this.shiftName,
+  });
+
+  final String id;
+  final String staffUserId;
+  final String attendanceDate;
+  final String checkInLabel;
+  final String status; // 'On time' | 'Late' | 'Absent' | 'Upcoming'
+  final String shiftName;
+
+  factory PosStaffAttendanceRecord.fromJson(Map<String, dynamic> json) {
+    return PosStaffAttendanceRecord(
+      id: (json['id'] ?? '').toString(),
+      staffUserId: (json['staff_user_id'] ?? '').toString(),
+      attendanceDate: (json['attendance_date'] ?? '').toString(),
+      checkInLabel: (json['check_in_label'] ?? '').toString(),
+      status: (json['status'] ?? 'On time').toString(),
+      shiftName: (json['shift_name'] ?? 'Shift A').toString(),
+    );
+  }
+
+  Map<String, dynamic> toPayload() => {
+        'id': id,
+        'staff_user_id': staffUserId,
+        'attendance_date': attendanceDate,
+        'check_in_label': checkInLabel,
+        'status': status,
+        'shift_name': shiftName,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      };
+}
+
+class PosStaffPayrollRecord {
+  const PosStaffPayrollRecord({
+    required this.id,
+    required this.staffUserId,
+    required this.monthKey,
+    required this.baseSalary,
+    required this.advanceAmount,
+    required this.status,
+  });
+
+  final String id;
+  final String staffUserId;
+  final String monthKey;
+  final double baseSalary;
+  final double advanceAmount;
+  final String status; // 'Paid' | 'Processing' | 'Pending'
+
+  factory PosStaffPayrollRecord.fromJson(Map<String, dynamic> json) {
+    return PosStaffPayrollRecord(
+      id: (json['id'] ?? '').toString(),
+      staffUserId: (json['staff_user_id'] ?? '').toString(),
+      monthKey: (json['month_key'] ?? '').toString(),
+      baseSalary: (json['base_salary'] as num?)?.toDouble() ?? 0.0,
+      advanceAmount: (json['advance_amount'] as num?)?.toDouble() ?? 0.0,
+      status: (json['status'] ?? 'Pending').toString(),
+    );
+  }
+
+  Map<String, dynamic> toPayload() => {
+        'id': id,
+        'staff_user_id': staffUserId,
+        'month_key': monthKey,
+        'base_salary': baseSalary,
+        'advance_amount': advanceAmount,
+        'status': status,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      };
+}
+
+class PosStaffLeaveRequest {
+  const PosStaffLeaveRequest({
+    required this.id,
+    required this.staffUserId,
+    required this.staffName,
+    required this.staffRole,
+    required this.dateRangeLabel,
+    required this.reason,
+    required this.status,
+    this.createdAt,
+  });
+
+  final String id;
+  final String staffUserId;
+  final String staffName;
+  final String staffRole;
+  final String dateRangeLabel;
+  final String reason;
+  final String status; // 'Pending' | 'Approved' | 'Rejected'
+  final DateTime? createdAt;
+
+  factory PosStaffLeaveRequest.fromJson(Map<String, dynamic> json) {
+    return PosStaffLeaveRequest(
+      id: (json['id'] ?? '').toString(),
+      staffUserId: (json['staff_user_id'] ?? '').toString(),
+      staffName: (json['staff_name'] ?? 'Staff').toString(),
+      staffRole: (json['staff_role'] ?? 'Staff').toString(),
+      dateRangeLabel: (json['date_range_label'] ?? '').toString(),
+      reason: (json['reason'] ?? '').toString(),
+      status: (json['status'] ?? 'Pending').toString(),
+      createdAt: json['created_at'] != null
+          ? DateTime.tryParse(json['created_at'].toString())?.toLocal()
+          : null,
+    );
+  }
+
+  Map<String, dynamic> toPayload() => {
+        'id': id,
+        'staff_user_id': staffUserId,
+        'staff_name': staffName,
+        'staff_role': staffRole,
+        'date_range_label': dateRangeLabel,
+        'reason': reason,
+        'status': status,
+      };
 }

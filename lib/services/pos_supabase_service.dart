@@ -28,6 +28,10 @@ class PosSnapshot {
     this.loginLogs = const [],
     this.printers = const [],
     this.customers = const [],
+    this.staffAttendance = const [],
+    this.staffPayroll = const [],
+    this.staffLeaves = const [],
+    this.undoBackupMeta,
   });
 
   final PosRestaurantProfile profile;
@@ -41,6 +45,10 @@ class PosSnapshot {
   final List<PosLoginLogEntry> loginLogs;
   final List<PosPrinterModel> printers;
   final List<PosCustomerModel> customers;
+  final List<PosStaffAttendanceRecord> staffAttendance;
+  final List<PosStaffPayrollRecord> staffPayroll;
+  final List<PosStaffLeaveRequest> staffLeaves;
+  final PosUndoBackupMeta? undoBackupMeta;
 }
 
 class PosSupabaseService {
@@ -199,6 +207,55 @@ class PosSupabaseService {
       passwordChanged: passwordChanged,
       clientIp: clientIp,
       verifiedBy: verifiedBy,
+    );
+  }
+
+  /// Silently refreshes a persisted device session using Supabase's refresh_token
+  /// so the user stays logged in across page reloads, closed tabs, and days
+  /// until they explicitly click Sign Out.
+  Future<PosAuthSession> refreshSession(PosAuthSession stored) async {
+    if (stored.refreshToken.isEmpty) {
+      _accessToken = stored.accessToken;
+      return stored;
+    }
+
+    final uri =
+        PosSupabaseConfig.authUri('token', {'grant_type': 'refresh_token'});
+    final res = await _client
+        .post(
+          uri,
+          headers: const {
+            'apikey': PosSupabaseConfig.publishableKey,
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({'refresh_token': stored.refreshToken}),
+        )
+        .timeout(_timeout);
+
+    if (res.statusCode == 400 ||
+        res.statusCode == 401 ||
+        res.statusCode == 403) {
+      throw PosApiException(
+        'Session expired or revoked. Please sign in again.',
+        statusCode: res.statusCode,
+      );
+    }
+
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw PosApiException(
+        'Unable to refresh session (HTTP ${res.statusCode}).',
+        statusCode: res.statusCode,
+      );
+    }
+
+    final map = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+    final newAccess = (map['access_token'] ?? stored.accessToken).toString();
+    final newRefresh = (map['refresh_token'] ?? stored.refreshToken).toString();
+    _accessToken = newAccess;
+
+    return stored.copyWith(
+      accessToken: newAccess,
+      refreshToken: newRefresh,
     );
   }
 
@@ -467,10 +524,19 @@ class PosSupabaseService {
           .catchError((_) => <Map<String, dynamic>>[]),
       _getRows('pos_customers', const {'select': '*', 'order': 'total_spent.desc,full_name.asc'}, missingTables: missing)
           .catchError((_) => <Map<String, dynamic>>[]),
+      _getRows('pos_staff_attendance', const {'select': '*', 'order': 'attendance_date.desc'}, missingTables: <String>[])
+          .catchError((_) => <Map<String, dynamic>>[]),
+      _getRows('pos_staff_payroll', const {'select': '*', 'order': 'month_key.desc'}, missingTables: <String>[])
+          .catchError((_) => <Map<String, dynamic>>[]),
+      _getRows('pos_staff_leaves', const {'select': '*', 'order': 'created_at.desc'}, missingTables: <String>[])
+          .catchError((_) => <Map<String, dynamic>>[]),
+      _getRows('pos_undo_backups', const {'select': 'id,record_count,created_at', 'id': 'eq.latest', 'limit': '1'}, missingTables: <String>[])
+          .catchError((_) => <Map<String, dynamic>>[]),
     ]);
 
     final settingsRow = (results[0] != null && results[0]!.isNotEmpty) ? results[0]!.first : null;
     final posSettingsRow = (results[5] != null && results[5]!.isNotEmpty) ? results[5]!.first : null;
+    final undoRow = (results[13] != null && results[13]!.isNotEmpty) ? results[13]!.first : null;
 
     return PosSnapshot(
       profile: PosRestaurantProfile.fromJson(settingsRow),
@@ -484,6 +550,17 @@ class PosSupabaseService {
       loginLogs: (results[7] ?? const []).map(PosLoginLogEntry.fromJson).toList(),
       printers: (results[8] ?? const []).map(PosPrinterModel.fromJson).toList(),
       customers: (results[9] ?? const []).map(PosCustomerModel.fromJson).toList(),
+      staffAttendance: (results[10] ?? const []).map(PosStaffAttendanceRecord.fromJson).toList(),
+      staffPayroll: (results[11] ?? const []).map(PosStaffPayrollRecord.fromJson).toList(),
+      staffLeaves: (results[12] ?? const []).map(PosStaffLeaveRequest.fromJson).toList(),
+      undoBackupMeta: undoRow == null
+          ? null
+          : PosUndoBackupMeta(
+              recordCount: (undoRow['record_count'] as num?)?.toInt() ?? 0,
+              createdAt: undoRow['created_at'] != null
+                  ? DateTime.tryParse(undoRow['created_at'].toString())?.toLocal()
+                  : null,
+            ),
     );
   }
 
@@ -715,6 +792,156 @@ class PosSupabaseService {
         )
         .timeout(_timeout);
     _throwIfError(r2, 'update restaurant profile');
+  }
+
+  /// Admin-only complete operational data reset.
+  /// Tries server-side atomic RPC (`pos_admin_reset_all_data`) first; falls back
+  /// cleanly to authenticated REST deletes if SQL has not been upgraded yet.
+  Future<void> resetAllPosData({required bool saveUndo}) async {
+    final rpcRes = await _client
+        .post(
+          PosSupabaseConfig.rpcUri('pos_admin_reset_all_data'),
+          headers: _headers(write: true),
+          body: jsonEncode({'p_save_undo': saveUndo}),
+        )
+        .timeout(const Duration(seconds: 25));
+
+    if (rpcRes.statusCode >= 200 && rpcRes.statusCode < 300) {
+      return;
+    }
+
+    if (rpcRes.statusCode != 404) {
+      _throwIfError(rpcRes, 'reset POS data');
+    }
+
+    // Fallback: wipe operational tables via authenticated PostgREST DELETE
+    const tablesToWipe = [
+      'food_orders',
+      'menu_items',
+      'pos_tables',
+      'pos_inventory',
+      'pos_customers',
+      'pos_printers',
+      'pos_login_logs',
+    ];
+    for (final table in tablesToWipe) {
+      try {
+        final uri = PosSupabaseConfig.tableUri(table, {'id': 'not.is.null'});
+        await _client
+            .delete(uri, headers: _headers(prefer: 'return=minimal'))
+            .timeout(_timeout);
+      } catch (_) {}
+    }
+  }
+
+  /// Restores data saved via `pos_admin_reset_all_data(true)`.
+  /// Returns true if restored on the server via RPC, or false if caller should
+  /// restore from local device snapshot fallback.
+  Future<bool> undoLastResetRpc() async {
+    final rpcRes = await _client
+        .post(
+          PosSupabaseConfig.rpcUri('pos_admin_undo_reset'),
+          headers: _headers(write: true),
+          body: jsonEncode(const <String, dynamic>{}),
+        )
+        .timeout(const Duration(seconds: 25));
+
+    if (rpcRes.statusCode >= 200 && rpcRes.statusCode < 300) {
+      return true;
+    }
+    if (rpcRes.statusCode == 404) {
+      return false;
+    }
+    _throwIfError(rpcRes, 'undo POS data reset');
+    return false;
+  }
+
+  /// Restores a local JSON snapshot back into Supabase tables (fallback when RPC isn't installed yet).
+  Future<void> restoreSnapshotViaRest(Map<String, dynamic> snapshot) async {
+    Future<void> restoreList(String table, String conflictCol, List<dynamic>? rows) async {
+      if (rows == null || rows.isEmpty) return;
+      final payload = rows.whereType<Map<String, dynamic>>().toList();
+      if (payload.isEmpty) return;
+      final uri = PosSupabaseConfig.tableUri(table, {'on_conflict': conflictCol});
+      final res = await _client
+          .post(
+            uri,
+            headers: _headers(
+              write: true,
+              prefer: 'resolution=merge-duplicates,return=minimal',
+            ),
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 25));
+      if (res.statusCode == 404) return;
+      _throwIfError(res, 'restore $table');
+    }
+
+    await restoreList('menu_items', 'id', snapshot['menu_items'] as List<dynamic>?);
+    await restoreList('pos_tables', 'id', snapshot['pos_tables'] as List<dynamic>?);
+    await restoreList('pos_inventory', 'id', snapshot['pos_inventory'] as List<dynamic>?);
+    await restoreList('pos_customers', 'id', snapshot['pos_customers'] as List<dynamic>?);
+    await restoreList('pos_printers', 'id', snapshot['pos_printers'] as List<dynamic>?);
+
+    final orders = snapshot['food_orders'] as List<dynamic>?;
+    if (orders != null && orders.isNotEmpty) {
+      final orderPayload = orders.whereType<Map<String, dynamic>>().toList();
+      if (orderPayload.isNotEmpty) {
+        final uri = PosSupabaseConfig.tableUri('food_orders', {'on_conflict': 'id'});
+        final res = await _client
+            .post(
+              uri,
+              headers: _headers(
+                write: true,
+                prefer: 'resolution=merge-duplicates,return=minimal',
+              ),
+              body: jsonEncode(orderPayload),
+            )
+            .timeout(const Duration(seconds: 25));
+        if (res.statusCode != 404) {
+          _throwIfError(res, 'restore food_orders');
+        }
+      }
+    }
+  }
+
+  Future<void> upsertStaffAttendance(PosStaffAttendanceRecord rec) async {
+    final uri = PosSupabaseConfig.tableUri('pos_staff_attendance', {'on_conflict': 'id'});
+    final res = await _client
+        .post(
+          uri,
+          headers: _headers(write: true, prefer: 'resolution=merge-duplicates,return=minimal'),
+          body: jsonEncode(rec.toPayload()),
+        )
+        .timeout(_timeout);
+    if (res.statusCode == 404) return;
+    _throwIfError(res, 'save staff attendance');
+  }
+
+  Future<void> upsertStaffPayroll(PosStaffPayrollRecord rec) async {
+    final uri = PosSupabaseConfig.tableUri('pos_staff_payroll', {'on_conflict': 'id'});
+    final res = await _client
+        .post(
+          uri,
+          headers: _headers(write: true, prefer: 'resolution=merge-duplicates,return=minimal'),
+          body: jsonEncode(rec.toPayload()),
+        )
+        .timeout(_timeout);
+    if (res.statusCode == 404) return;
+    _throwIfError(res, 'save staff payroll');
+  }
+
+  Future<void> upsertStaffLeave(PosStaffLeaveRequest rec) async {
+    final uri = PosSupabaseConfig.tableUri('pos_staff_leaves', {'on_conflict': 'id'});
+    final res = await _client
+        .post(
+          uri,
+          headers: _headers(write: true, prefer: 'resolution=merge-duplicates,return=minimal'),
+          body: jsonEncode(rec.toPayload()),
+        )
+        .timeout(_timeout);
+    if (res.statusCode == 404) return;
+    _throwIfError(res, 'save leave request');
   }
 
   void _throwIfError(http.Response res, String action) {

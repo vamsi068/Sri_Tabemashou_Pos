@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/pos_models.dart';
+import '../services/pos_report_exporter.dart';
 import '../state/pos_controller.dart';
 import '../theme/pos_theme.dart';
 import '../widgets/pos_widgets.dart';
@@ -14,42 +15,242 @@ class PosReportsPage extends StatefulWidget {
 }
 
 class _PosReportsPageState extends State<PosReportsPage> {
-  String _period = 'All';
+  String _period = 'This Month';
+  DateTimeRange? _customRange;
+  String _outletFilter = 'All Outlets';
+  bool _compareEnabled = false;
+  String _compareTo = 'Previous Period';
+  bool _exportingPdf = false;
+  bool _exportingExcel = false;
 
-  List<PosOrder> _filteredOrders() {
-    if (widget.controller.hasDateFilter) {
-      return widget.controller.ordersForSelectedDate
-          .where((o) => o.status != 'cancelled')
-          .toList();
-    }
+  static const _outletOptions = [
+    'All Outlets',
+    'Store Orders',
+    'Web Orders',
+    'Dine-In',
+    'Takeaway',
+    'Delivery',
+  ];
+
+  static const _compareOptions = [
+    'Previous Period',
+    'Last Week',
+    'Last Month',
+    'Last Year',
+  ];
+
+  ({DateTime start, DateTime end}) _currentBounds() {
     final now = DateTime.now();
-    final yesterday = now.subtract(const Duration(days: 1));
+    final todayStart = DateTime(now.year, now.month, now.day);
+    final todayEnd = DateTime(now.year, now.month, now.day, 23, 59, 59, 999);
+
+    if (widget.controller.hasDateFilter) {
+      final d = widget.controller.selectedDate!;
+      return (
+        start: DateTime(d.year, d.month, d.day),
+        end: DateTime(d.year, d.month, d.day, 23, 59, 59, 999),
+      );
+    }
+
+    switch (_period) {
+      case 'Today':
+        return (start: todayStart, end: todayEnd);
+      case 'Yesterday':
+        final y = todayStart.subtract(const Duration(days: 1));
+        return (
+          start: y,
+          end: DateTime(y.year, y.month, y.day, 23, 59, 59, 999),
+        );
+      case 'Last 7 Days':
+        return (
+          start: todayStart.subtract(const Duration(days: 6)),
+          end: todayEnd,
+        );
+      case 'This Month':
+        return (
+          start: DateTime(now.year, now.month, 1),
+          end: todayEnd,
+        );
+      case 'Custom':
+        if (_customRange != null) {
+          return (
+            start: DateTime(
+              _customRange!.start.year,
+              _customRange!.start.month,
+              _customRange!.start.day,
+            ),
+            end: DateTime(
+              _customRange!.end.year,
+              _customRange!.end.month,
+              _customRange!.end.day,
+              23,
+              59,
+              59,
+              999,
+            ),
+          );
+        }
+        return (start: todayStart, end: todayEnd);
+      default:
+        return (start: DateTime(2020, 1, 1), end: todayEnd);
+    }
+  }
+
+  ({DateTime start, DateTime end}) _comparisonBounds(
+      ({DateTime start, DateTime end}) cur) {
+    final span = cur.end.difference(cur.start);
+    switch (_compareTo) {
+      case 'Last Week':
+        return (
+          start: cur.start.subtract(const Duration(days: 7)),
+          end: cur.end.subtract(const Duration(days: 7)),
+        );
+      case 'Last Month':
+        return (
+          start: DateTime(cur.start.year, cur.start.month - 1, cur.start.day),
+          end: DateTime(
+              cur.end.year, cur.end.month - 1, cur.end.day, 23, 59, 59, 999),
+        );
+      case 'Last Year':
+        return (
+          start: DateTime(cur.start.year - 1, cur.start.month, cur.start.day),
+          end: DateTime(
+              cur.end.year - 1, cur.end.month, cur.end.day, 23, 59, 59, 999),
+        );
+      default:
+        final prevEnd = cur.start.subtract(const Duration(milliseconds: 1));
+        final prevStart = prevEnd.subtract(span);
+        return (start: prevStart, end: prevEnd);
+    }
+  }
+
+  bool _matchesOutlet(PosOrder o) {
+    switch (_outletFilter) {
+      case 'Store Orders':
+        return !o.isWebOrder;
+      case 'Web Orders':
+        return o.isWebOrder;
+      case 'Dine-In':
+        return o.orderType.toLowerCase().contains('dine');
+      case 'Takeaway':
+        return o.orderType.toLowerCase().contains('takeaway');
+      case 'Delivery':
+        return o.orderType.toLowerCase().contains('delivery') || o.isWebOrder;
+      default:
+        return true;
+    }
+  }
+
+  List<PosOrder> _ordersInBounds(({DateTime start, DateTime end}) b) {
     return widget.controller.orders.where((o) {
       if (o.status == 'cancelled') return false;
-      if (_period == 'Today') {
-        return o.createdAt.year == now.year &&
-            o.createdAt.month == now.month &&
-            o.createdAt.day == now.day;
-      }
-      if (_period == 'Yesterday') {
-        return o.createdAt.year == yesterday.year &&
-            o.createdAt.month == yesterday.month &&
-            o.createdAt.day == yesterday.day;
-      }
-      if (_period == 'Last 7 Days') {
-        return o.createdAt.isAfter(now.subtract(const Duration(days: 7)));
-      }
-      if (_period == 'This Month') {
-        return o.createdAt.year == now.year && o.createdAt.month == now.month;
-      }
-      return true;
+      if (!_matchesOutlet(o)) return false;
+      return !o.createdAt.isBefore(b.start) && !o.createdAt.isAfter(b.end);
     }).toList();
+  }
+
+  String _activePeriodLabel() {
+    if (_period == 'Custom' && _customRange != null) {
+      return '${_shortDate(_customRange!.start)} – ${_shortDate(_customRange!.end)}';
+    }
+    return _period;
+  }
+
+  String _shortDate(DateTime d) {
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+    ];
+    return '${d.day} ${months[d.month - 1]}';
+  }
+
+  Future<void> _pickCustomRange() async {
+    final now = DateTime.now();
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2020, 1, 1),
+      lastDate: DateTime(now.year + 1, 12, 31),
+      initialDateRange: _customRange ??
+          DateTimeRange(
+            start: now.subtract(const Duration(days: 6)),
+            end: now,
+          ),
+      helpText: 'SELECT CUSTOM REPORT RANGE',
+      builder: (context, child) => Theme(
+        data: Theme.of(context).copyWith(
+          colorScheme: const ColorScheme.light(
+            primary: PosColors.sidebarDeep,
+            onPrimary: Colors.white,
+            surface: PosColors.surface,
+            onSurface: PosColors.ink,
+          ),
+        ),
+        child: child!,
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _customRange = picked;
+        _period = 'Custom';
+      });
+    }
+  }
+
+  String? _deltaBadge(double current, double previous) {
+    if (!_compareEnabled) return null;
+    if (previous <= 0 && current <= 0) return '0%';
+    if (previous <= 0) return '+100%';
+    final pct = ((current - previous) / previous) * 100;
+    final sign = pct >= 0 ? '+' : '';
+    return '$sign${pct.toStringAsFixed(1)}%';
+  }
+
+  void _snack(String msg, {bool error = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: error ? PosColors.dangerText : PosColors.emerald,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _handleExport({
+    required bool isPdf,
+    required PosReportExportData data,
+  }) async {
+    setState(() {
+      if (isPdf) {
+        _exportingPdf = true;
+      } else {
+        _exportingExcel = true;
+      }
+    });
+    try {
+      final msg = isPdf
+          ? await PosReportExporter.exportPdfReport(data)
+          : await PosReportExporter.exportExcelCsv(data);
+      _snack(msg);
+    } catch (e) {
+      _snack('Export failed: $e', error: true);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _exportingPdf = false;
+          _exportingExcel = false;
+        });
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
-    final orders = _filteredOrders();
+    final bounds = _currentBounds();
+    final orders = _ordersInBounds(bounds);
+    final prevOrders =
+        _compareEnabled ? _ordersInBounds(_comparisonBounds(bounds)) : const <PosOrder>[];
     final isNarrow = MediaQuery.sizeOf(context).width < 1080;
 
     final grossSales = orders.fold<double>(0, (s, o) => s + o.totalAmount);
@@ -58,6 +259,10 @@ class _PosReportsPageState extends State<PosReportsPage> {
         orders.fold<double>(0, (s, o) => s + o.serviceCharge);
     final netSales = (grossSales - taxCollected).clamp(0.0, double.infinity);
     final avgVal = orders.isEmpty ? 0.0 : grossSales / orders.length;
+
+    final prevGross = prevOrders.fold<double>(0, (s, o) => s + o.totalAmount);
+    final prevTax = prevOrders.fold<double>(0, (s, o) => s + o.taxAmount);
+    final prevNet = (prevGross - prevTax).clamp(0.0, double.infinity);
 
     final paymentTotals = <String, double>{};
     final categoryTotals = <String, double>{};
@@ -106,44 +311,211 @@ class _PosReportsPageState extends State<PosReportsPage> {
     final sortedPayments = paymentTotals.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
 
+    final exportPayload = PosReportExportData(
+      brandName: c.profile.brandName,
+      periodLabel: _activePeriodLabel(),
+      outletLabel: _outletFilter,
+      compareLabel: _compareEnabled ? _compareTo : null,
+      grossSales: grossSales,
+      netSales: netSales,
+      taxCollected: taxCollected,
+      serviceCollected: serviceCollected,
+      orders: orders,
+      topItems: sortedItems,
+      categoryTotals: sortedCats,
+      paymentTotals: sortedPayments,
+    );
+
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(24, 10, 24, 24),
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Period Tabs matching Image 7 (Reports)
+          // Top Filter, Compare & Export Toolbar (matches Image 3 pin-to-pin)
           Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: ['Today', 'Yesterday', 'Last 7 Days', 'This Month', 'All']
-                .map((p) {
-              final sel = _period == p;
-              return InkWell(
-                onTap: () => setState(() => _period = p),
-                borderRadius: BorderRadius.circular(999),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: sel ? PosColors.emerald : PosColors.surface,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                        color: sel ? PosColors.emerald : PosColors.border),
-                  ),
-                  child: Text(p,
-                      style: PosText.body(12,
-                          color: sel ? Colors.white : PosColors.ink,
-                          weight: FontWeight.w600)),
+            spacing: 12,
+            runSpacing: 10,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              // Date Range Pill Group: Today | Yesterday | Last 7 Days | This Month | Custom
+              Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: PosColors.surface.withValues(alpha: 0.94),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: PosColors.border),
                 ),
-              );
-            }).toList(),
+                child: Wrap(
+                  spacing: 2,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    for (final p in const [
+                      'Today',
+                      'Yesterday',
+                      'Last 7 Days',
+                      'This Month',
+                    ])
+                      _periodTabPill(
+                        label: p,
+                        selected: _period == p,
+                        onTap: () => setState(() => _period = p),
+                      ),
+                    _periodTabPill(
+                      label: _period == 'Custom' && _customRange != null
+                          ? _activePeriodLabel()
+                          : 'Custom',
+                      icon: Icons.calendar_today_outlined,
+                      selected: _period == 'Custom',
+                      onTap: _pickCustomRange,
+                    ),
+                  ],
+                ),
+              ),
+              // Middle: All Outlets dropdown + Compare To toggle & dropdown
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _compactDropdown(
+                    value: _outletFilter,
+                    items: _outletOptions,
+                    onChanged: (v) => setState(() => _outletFilter = v),
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Transform.scale(
+                        scale: 0.84,
+                        child: Switch(
+                          value: _compareEnabled,
+                          activeTrackColor: PosColors.emerald,
+                          onChanged: (v) =>
+                              setState(() => _compareEnabled = v),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Compare to:',
+                        style: PosText.body(12.5,
+                            color: PosColors.ink, weight: FontWeight.w500),
+                      ),
+                      const SizedBox(width: 8),
+                      _compactDropdown(
+                        value: _compareTo,
+                        items: _compareOptions,
+                        onChanged: (v) => setState(() {
+                          _compareTo = v;
+                          _compareEnabled = true;
+                        }),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              // Right: Export PDF & Export Excel buttons
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: PosColors.ink,
+                      backgroundColor: PosColors.surface.withValues(alpha: 0.94),
+                      side: const BorderSide(color: PosColors.tealBorder),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 11),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(999)),
+                    ),
+                    onPressed: _exportingPdf
+                        ? null
+                        : () =>
+                            _handleExport(isPdf: true, data: exportPayload),
+                    icon: _exportingPdf
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.download_rounded, size: 16),
+                    label: Text('Export PDF',
+                        style: PosText.body(12.5,
+                            color: PosColors.ink, weight: FontWeight.w600)),
+                  ),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: PosColors.sidebar,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 18, vertical: 11),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(999)),
+                    ),
+                    onPressed: _exportingExcel
+                        ? null
+                        : () =>
+                            _handleExport(isPdf: false, data: exportPayload),
+                    child: Text(
+                      _exportingExcel ? 'Exporting...' : 'Export Excel',
+                      style: PosText.body(12.5,
+                          color: Colors.white, weight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
+          if (_compareEnabled) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+              decoration: BoxDecoration(
+                color: PosColors.tealSoft.withValues(alpha: 0.72),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: PosColors.tealBorder),
+              ),
+              child: Wrap(
+                spacing: 16,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.compare_arrows_rounded,
+                          size: 16, color: PosColors.emerald),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Comparing ${_activePeriodLabel()} vs $_compareTo',
+                        style: PosText.body(12,
+                            color: PosColors.sidebarDeep,
+                            weight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    'Baseline: ₹${prevGross.toStringAsFixed(0)} gross • ${prevOrders.length} orders • ₹${prevTax.toStringAsFixed(0)} GST',
+                    style: PosText.body(11.5, color: PosColors.body),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 14),
-          // 4 KPI Cards matching Reports mockup (teal, coral, gold, indigo-teal medallions)
+          // 4 KPI Cards
           LayoutBuilder(builder: (context, box) {
             final cols =
                 box.maxWidth < 640 ? 1 : (box.maxWidth < 1080 ? 2 : 4);
             final w = (box.maxWidth - (cols - 1) * 14) / cols;
+            final grossDelta = _deltaBadge(grossSales, prevGross);
+            final netDelta = _deltaBadge(netSales, prevNet);
+            final ordDelta = _deltaBadge(
+                orders.length.toDouble(), prevOrders.length.toDouble());
+            final taxDelta = _deltaBadge(taxCollected, prevTax);
+
             return Wrap(
               spacing: 14,
               runSpacing: 14,
@@ -154,8 +526,11 @@ class _PosReportsPageState extends State<PosReportsPage> {
                     icon: Icons.currency_rupee_rounded,
                     label: 'Gross Sales',
                     value: '₹${grossSales.toStringAsFixed(0)}',
-                    badgeText: _period,
-                    subtext: 'live sales',
+                    badgeText: grossDelta ?? _activePeriodLabel(),
+                    badgePositive: grossSales >= prevGross,
+                    subtext: _compareEnabled
+                        ? 'vs $_compareTo'
+                        : '$_outletFilter • live',
                     accentColor: PosColors.emerald,
                   ),
                 ),
@@ -165,6 +540,8 @@ class _PosReportsPageState extends State<PosReportsPage> {
                     icon: Icons.receipt_outlined,
                     label: 'Net Sales',
                     value: '₹${netSales.toStringAsFixed(0)}',
+                    badgeText: netDelta,
+                    badgePositive: netSales >= prevNet,
                     subtext: 'excluding GST',
                     accentColor: const Color(0xFFE05A47),
                   ),
@@ -175,6 +552,8 @@ class _PosReportsPageState extends State<PosReportsPage> {
                     icon: Icons.trending_up_rounded,
                     label: 'Total Orders',
                     value: '${orders.length}',
+                    badgeText: ordDelta,
+                    badgePositive: orders.length >= prevOrders.length,
                     subtext: 'Avg ₹${avgVal.toStringAsFixed(0)} / order',
                     accentColor: const Color(0xFFD69A2D),
                   ),
@@ -185,6 +564,8 @@ class _PosReportsPageState extends State<PosReportsPage> {
                     icon: Icons.account_balance_outlined,
                     label: 'GST Collected',
                     value: '₹${taxCollected.toStringAsFixed(0)}',
+                    badgeText: taxDelta,
+                    badgePositive: taxCollected >= prevTax,
                     subtext:
                         'GST + ₹${serviceCollected.toStringAsFixed(0)} service',
                     accentColor: const Color(0xFF5D6FB0),
@@ -226,8 +607,8 @@ class _PosReportsPageState extends State<PosReportsPage> {
                 Expanded(child: _salesByCategoryCard(sortedCats, grossSales)),
                 const SizedBox(width: 16),
                 Expanded(
-                  child:
-                      _paymentMethodsCard(sortedPayments, grossSales, orders.length),
+                  child: _paymentMethodsCard(
+                      sortedPayments, grossSales, orders.length),
                 ),
               ],
             ),
@@ -236,13 +617,81 @@ class _PosReportsPageState extends State<PosReportsPage> {
     );
   }
 
+  Widget _periodTabPill({
+    required String label,
+    IconData? icon,
+    required bool selected,
+    required VoidCallback onTap,
+  }) =>
+      InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          decoration: BoxDecoration(
+            color: selected ? PosColors.emerald : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(icon,
+                    size: 14,
+                    color: selected ? Colors.white : PosColors.ink),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                label,
+                style: PosText.body(
+                  12,
+                  color: selected ? Colors.white : PosColors.ink,
+                  weight: selected ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
+  Widget _compactDropdown({
+    required String value,
+    required List<String> items,
+    required ValueChanged<String> onChanged,
+  }) =>
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        height: 36,
+        decoration: BoxDecoration(
+          color: PosColors.surface.withValues(alpha: 0.94),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: PosColors.border),
+        ),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            value: value,
+            isDense: true,
+            icon: const Icon(Icons.keyboard_arrow_down_rounded,
+                size: 17, color: PosColors.body),
+            style: PosText.body(12.5,
+                color: PosColors.ink, weight: FontWeight.w500),
+            items: items
+                .map((e) => DropdownMenuItem(value: e, child: Text(e)))
+                .toList(),
+            onChanged: (v) {
+              if (v != null) onChanged(v);
+            },
+          ),
+        ),
+      );
+
   Widget _salesPerformanceCard(List<double> hourly) => PosCard(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text('Sales Performance',
                 style: PosText.display(18, color: PosColors.ink)),
-            Text('Hourly revenue • $_period (live from Supabase)',
+            Text('Hourly revenue • ${_activePeriodLabel()} ($_outletFilter)',
                 style: PosText.body(11.5, color: PosColors.muted)),
             const SizedBox(height: 16),
             if (hourly.every((v) => v == 0))
@@ -257,7 +706,13 @@ class _PosReportsPageState extends State<PosReportsPage> {
               PosAreaChart(
                 values: hourly,
                 labels: const [
-                  '11 AM', '1 PM', '3 PM', '5 PM', '7 PM', '9 PM', '11 PM'
+                  '11 AM',
+                  '1 PM',
+                  '3 PM',
+                  '5 PM',
+                  '7 PM',
+                  '9 PM',
+                  '11 PM'
                 ],
                 height: 205,
               ),
@@ -338,7 +793,7 @@ class _PosReportsPageState extends State<PosReportsPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Tax collected ($_period)',
+                              Text('Tax collected (${_activePeriodLabel()})',
                                   style: PosText.body(10.5,
                                       color: PosColors.goldDark)),
                               Text('₹${taxCollected.toStringAsFixed(2)}',
@@ -369,7 +824,7 @@ class _PosReportsPageState extends State<PosReportsPage> {
         children: [
           Text('Top Selling Items',
               style: PosText.display(17, color: PosColors.ink)),
-          Text('By revenue • $_period',
+          Text('By revenue • ${_activePeriodLabel()}',
               style: PosText.body(11, color: PosColors.muted)),
           const SizedBox(height: 12),
           if (sorted.isEmpty)
@@ -528,7 +983,7 @@ class _PosReportsPageState extends State<PosReportsPage> {
         children: [
           Text('Payment Methods',
               style: PosText.display(17, color: PosColors.ink)),
-          Text('$_period • ₹${total.toStringAsFixed(0)}',
+          Text('${_activePeriodLabel()} • ₹${total.toStringAsFixed(0)}',
               style: PosText.body(11, color: PosColors.muted)),
           const SizedBox(height: 14),
           if (sorted.isEmpty)

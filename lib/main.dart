@@ -2,6 +2,7 @@ import 'package:firebase_analytics/firebase_analytics.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'firebase_options.dart';
 import 'pages/login_page.dart';
 import 'pages/pos_shell.dart';
@@ -73,10 +74,27 @@ class _SriTabemashouPosAppState extends State<SriTabemashouPosApp> {
           secondary: PosColors.gold,
           surface: PosColors.surface,
         ),
+        textTheme: GoogleFonts.plusJakartaSansTextTheme().copyWith(
+          displayLarge: GoogleFonts.lora(color: PosColors.ink, fontWeight: FontWeight.w600),
+          displayMedium: GoogleFonts.lora(color: PosColors.ink, fontWeight: FontWeight.w600),
+          displaySmall: GoogleFonts.lora(color: PosColors.ink, fontWeight: FontWeight.w600),
+          headlineLarge: GoogleFonts.lora(color: PosColors.ink, fontWeight: FontWeight.w600),
+          headlineMedium: GoogleFonts.lora(color: PosColors.ink, fontWeight: FontWeight.w600),
+          headlineSmall: GoogleFonts.lora(color: PosColors.ink, fontWeight: FontWeight.w600),
+          titleLarge: GoogleFonts.lora(color: PosColors.ink, fontWeight: FontWeight.w600),
+        ),
       ),
       home: ListenableBuilder(
         listenable: _controller,
         builder: (context, _) {
+          if (_controller.isRestoringSession && !_controller.isAuthenticated) {
+            return const Scaffold(
+              backgroundColor: PosColors.canvas,
+              body: Center(
+                child: CircularProgressIndicator(color: PosColors.emerald),
+              ),
+            );
+          }
           if (!_controller.isAuthenticated) {
             return PosLoginPage(controller: _controller);
           }

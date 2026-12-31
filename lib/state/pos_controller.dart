@@ -1,31 +1,50 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import '../config/supabase_config.dart';
 import '../models/pos_models.dart';
 import '../services/pos_location_service.dart';
 import '../services/pos_printer_service.dart';
+import '../services/pos_session_storage.dart';
 import '../services/pos_supabase_service.dart';
 
 class PosController extends ChangeNotifier {
   PosController({
     PosSupabaseService? service,
     PosLocationFetcher? locationFetcher,
+    PosSessionStorage? sessionStorage,
+    PosSessionStorage? undoStorage,
     this.pollInterval = const Duration(seconds: 15),
     this.enableAutoPolling = true,
+    this.autoRestoreSession = true,
   })  : _service = service ?? PosSupabaseService(),
-        _locationFetcher = locationFetcher ?? PosLocationService.getCurrentPosition;
+        _locationFetcher =
+            locationFetcher ?? PosLocationService.getCurrentPosition,
+        _sessionStorage = sessionStorage ?? PosSessionStorage.createDefault(),
+        _undoStorage = undoStorage ??
+            PosSessionStorage.createForKey('sri_tabemashou_pos_undo_backup_v1') {
+    _hydrateLocalUndoBackupMeta();
+    if (autoRestoreSession) {
+      unawaited(restoreSession());
+    }
+  }
 
   final PosSupabaseService _service;
   final PosLocationFetcher _locationFetcher;
+  final PosSessionStorage _sessionStorage;
+  final PosSessionStorage _undoStorage;
   final Duration pollInterval;
   final bool enableAutoPolling;
+  final bool autoRestoreSession;
 
   PosAuthSession? _session;
+  bool _isRestoringSession = false;
   bool _isLoading = false;
   bool _isSyncing = false;
   String? _errorMessage;
   DateTime? _lastSyncedAt;
   Timer? _pollTimer;
+  Timer? _tokenRefreshTimer;
 
   PosRestaurantProfile _profile = const PosRestaurantProfile();
   List<PosMenuItem> _menuItems = const [];
@@ -38,12 +57,17 @@ class PosController extends ChangeNotifier {
   List<PosLoginLogEntry> _loginLogs = const [];
   List<PosPrinterModel> _printers = const [];
   List<PosCustomerModel> _customers = const [];
+  List<PosStaffAttendanceRecord> _staffAttendance = const [];
+  List<PosStaffPayrollRecord> _staffPayroll = const [];
+  List<PosStaffLeaveRequest> _staffLeaves = const [];
+  PosUndoBackupMeta? _remoteUndoMeta;
+  PosUndoBackupMeta? _localUndoMeta;
   bool _defaultPasswordBannerDismissed = false;
   String? _lastLocationNote;
 
   final Map<String, BillingLine> _bill = <String, BillingLine>{};
   String _selectedOrderType = 'Dine-In';
-  String _selectedTableLabel = 'T1';
+  String _selectedTableLabel = '';
   double _discountAmount = 0;
 
   // Calendar date filter (null = all/live)
@@ -68,6 +92,7 @@ class PosController extends ChangeNotifier {
 
   PosAuthSession? get session => _session;
   bool get isAuthenticated => _session != null;
+  bool get isRestoringSession => _isRestoringSession;
   bool get isAdmin => _session?.isAdmin ?? false;
   bool get showDefaultPasswordTip =>
       isAdmin && !(_session?.passwordChanged ?? true) && !_defaultPasswordBannerDismissed;
@@ -88,6 +113,34 @@ class PosController extends ChangeNotifier {
   List<PosLoginLogEntry> get loginLogs => _loginLogs;
   List<PosPrinterModel> get printers => _printers;
   List<PosCustomerModel> get customers => _customers;
+  List<PosStaffAttendanceRecord> get staffAttendance => _staffAttendance;
+  List<PosStaffPayrollRecord> get staffPayroll => _staffPayroll;
+  List<PosStaffLeaveRequest> get staffLeaves => _staffLeaves;
+
+  bool get hasUndoBackup => _remoteUndoMeta != null || _localUndoMeta != null;
+  int get undoBackupRecordCount =>
+      _remoteUndoMeta?.recordCount ?? _localUndoMeta?.recordCount ?? 0;
+  DateTime? get undoBackupSavedAt =>
+      _remoteUndoMeta?.createdAt ?? _localUndoMeta?.createdAt;
+
+  void _hydrateLocalUndoBackupMeta() {
+    final raw = _undoStorage.read();
+    if (raw == null || raw.trim().isEmpty) {
+      _localUndoMeta = null;
+      return;
+    }
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      _localUndoMeta = PosUndoBackupMeta(
+        recordCount: (map['record_count'] as num?)?.toInt() ?? 0,
+        createdAt: map['created_at'] != null
+            ? DateTime.tryParse(map['created_at'].toString())?.toLocal()
+            : null,
+      );
+    } catch (_) {
+      _localUndoMeta = null;
+    }
+  }
 
   // Calendar date filter getters
   DateTime? get selectedDate => _selectedDate;
@@ -230,9 +283,11 @@ class PosController extends ChangeNotifier {
         password: password,
         location: resolvedLocation,
       );
+      _persistSession(_session!);
       _defaultPasswordBannerDismissed = false;
       await loadAll();
       _startPolling();
+      _startTokenRefreshLoop();
     } catch (e) {
       _errorMessage = e.toString();
       rethrow;
@@ -240,6 +295,80 @@ class PosController extends ChangeNotifier {
       _isLoading = false;
       notifyListeners();
     }
+  }
+
+  /// Restores a previously signed-in device session (across page reloads and closed tabs)
+  /// and silently refreshes its JWT so the operator stays logged in until pressing Logout.
+  Future<void> restoreSession() async {
+    final raw = _sessionStorage.read();
+    if (raw == null || raw.trim().isEmpty) return;
+
+    PosAuthSession stored;
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      stored = PosAuthSession.fromJson(map);
+      if (stored.accessToken.isEmpty && stored.refreshToken.isEmpty) {
+        _sessionStorage.clear();
+        return;
+      }
+    } catch (_) {
+      _sessionStorage.clear();
+      return;
+    }
+
+    _isRestoringSession = true;
+    // Immediately mark authenticated so the user never sees a login flash on reload
+    _session = stored;
+    _service.setAccessToken(stored.accessToken);
+    notifyListeners();
+
+    try {
+      final refreshed = await _service.refreshSession(stored);
+      _session = refreshed;
+      _persistSession(refreshed);
+      await loadAll();
+      _startPolling();
+      _startTokenRefreshLoop();
+    } on PosApiException catch (e) {
+      if (e.statusCode == 400 || e.statusCode == 401 || e.statusCode == 403) {
+        // Token revoked or account disabled — clear stored session
+        _sessionStorage.clear();
+        _service.setAccessToken(null);
+        _session = null;
+      } else {
+        // Transient server error — stay logged in and keep stored session
+        _startPolling();
+        _startTokenRefreshLoop();
+      }
+    } catch (_) {
+      // Offline / network hiccup — keep the user logged in on this device
+      _startPolling();
+      _startTokenRefreshLoop();
+    } finally {
+      _isRestoringSession = false;
+      notifyListeners();
+    }
+  }
+
+  void _persistSession(PosAuthSession session) {
+    try {
+      _sessionStorage.write(jsonEncode(session.toJson()));
+    } catch (_) {}
+  }
+
+  void _startTokenRefreshLoop() {
+    _tokenRefreshTimer?.cancel();
+    if (!enableAutoPolling) return;
+    // Supabase access tokens expire every 60 min; refresh every 45 min silently
+    _tokenRefreshTimer = Timer.periodic(const Duration(minutes: 45), (_) async {
+      final current = _session;
+      if (current == null || current.refreshToken.isEmpty) return;
+      try {
+        final refreshed = await _service.refreshSession(current);
+        _session = refreshed;
+        _persistSession(refreshed);
+      } catch (_) {}
+    });
   }
 
   void dismissDefaultPasswordTip() {
@@ -266,6 +395,7 @@ class PosController extends ChangeNotifier {
       accessToken: updatedToken.isNotEmpty ? updatedToken : s.accessToken,
       passwordChanged: true,
     );
+    _persistSession(_session!);
     notifyListeners();
     await loadAll();
   }
@@ -334,6 +464,9 @@ class PosController extends ChangeNotifier {
   void signOut() {
     _pollTimer?.cancel();
     _pollTimer = null;
+    _tokenRefreshTimer?.cancel();
+    _tokenRefreshTimer = null;
+    _sessionStorage.clear();
     _service.signOut();
     _session = null;
     _bill.clear();
@@ -356,6 +489,11 @@ class PosController extends ChangeNotifier {
       _menuItems = snap.menuItems;
       _orders = snap.orders;
       _tables = snap.tables;
+      if (_tables.isEmpty) {
+        _selectedTableLabel = '';
+      } else if (!_tables.any((t) => t.label == _selectedTableLabel)) {
+        _selectedTableLabel = _tables.first.label;
+      }
       _inventory = snap.inventory;
       _settings = snap.settings;
       _missingTables = snap.missingTables;
@@ -363,6 +501,11 @@ class PosController extends ChangeNotifier {
       _loginLogs = snap.loginLogs;
       _printers = snap.printers;
       _customers = snap.customers;
+      _staffAttendance = snap.staffAttendance;
+      _staffPayroll = snap.staffPayroll;
+      _staffLeaves = snap.staffLeaves;
+      _remoteUndoMeta = snap.undoBackupMeta;
+      _hydrateLocalUndoBackupMeta();
       _lastSyncedAt = DateTime.now();
       unawaited(detectLocalPrinters());
     } catch (e) {
@@ -763,9 +906,141 @@ class PosController extends ChangeNotifier {
     await loadAll();
   }
 
+  /// Admin-only full POS data reset.
+  /// - When `saveUndo == true`: snapshots ALL current POS data before wiping so
+  ///   clicking `Undo Reset` restores every record cleanly.
+  /// - When `saveUndo == false`: deletes any prior undo backup and permanently
+  ///   wipes all operational POS data.
+  Future<int> resetAllPosData({required bool saveUndo}) async {
+    if (!isAdmin) {
+      throw const PosApiException('Only Admin can reset POS data.');
+    }
+
+    final totalCount = _menuItems.length +
+        _orders.length +
+        _tables.length +
+        _inventory.length +
+        _customers.length +
+        _printers.length;
+
+    if (saveUndo) {
+      final snapshotPayload = <String, dynamic>{
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+        'record_count': totalCount,
+        'menu_items': _menuItems.map((m) => m.toPayload()).toList(),
+        'pos_tables': _tables.map((t) => t.toPayload()).toList(),
+        'pos_inventory': _inventory.map((i) => i.toPayload()).toList(),
+        'pos_customers': _customers.map((c) => c.toPayload()).toList(),
+        'pos_printers': _printers.map((p) => p.toPayload()).toList(),
+        'food_orders': _orders
+            .map((o) => {
+                  'id': o.id,
+                  'order_number': o.orderNumber,
+                  'customer_name': o.customerName,
+                  'customer_phone': o.customerPhone,
+                  'items': o.items.map((it) => it.toJson()).toList(),
+                  'subtotal_amount': o.subtotalAmount,
+                  'service_charge': o.serviceCharge,
+                  'tax_amount': o.taxAmount,
+                  'discount_amount': o.discountAmount,
+                  'total_amount': o.totalAmount,
+                  'notes': o.notes,
+                  'status': o.status,
+                  'order_type': o.orderType,
+                  'table_label': o.tableLabel,
+                  'source': o.source,
+                  'payment_method': o.paymentMethod,
+                  'payment_status': o.paymentStatus,
+                  'created_at': o.createdAt.toUtc().toIso8601String(),
+                })
+            .toList(),
+      };
+      _undoStorage.write(jsonEncode(snapshotPayload));
+      _localUndoMeta = PosUndoBackupMeta(
+        recordCount: totalCount,
+        createdAt: DateTime.now(),
+      );
+    } else {
+      _undoStorage.clear();
+      _localUndoMeta = null;
+      _remoteUndoMeta = null;
+    }
+
+    await _service.resetAllPosData(saveUndo: saveUndo);
+    clearBill();
+    _dismissedNotificationOrderIds.clear();
+    _dismissedInventoryAlertIds.clear();
+    await loadAll();
+    return totalCount;
+  }
+
+  /// Restores all backed-up POS data from the last Undo-enabled Reset.
+  Future<int> undoLastReset() async {
+    if (!isAdmin) {
+      throw const PosApiException('Only Admin can undo a POS data reset.');
+    }
+    if (!hasUndoBackup) {
+      throw const PosApiException(
+        'No Undo backup stored. Undo is only available if selected before Reset.',
+      );
+    }
+
+    final expectedCount = undoBackupRecordCount;
+    final restoredByRpc = await _service.undoLastResetRpc();
+    if (!restoredByRpc) {
+      final raw = _undoStorage.read();
+      if (raw == null || raw.trim().isEmpty) {
+        throw const PosApiException('Undo backup snapshot could not be read.');
+      }
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      await _service.restoreSnapshotViaRest(map);
+    }
+
+    _undoStorage.clear();
+    _localUndoMeta = null;
+    _remoteUndoMeta = null;
+    await loadAll();
+    return expectedCount;
+  }
+
+  Future<void> saveStaffAttendance(PosStaffAttendanceRecord rec) async {
+    // Optimistically update local list so UI responds immediately even before SQL upgrade
+    _staffAttendance = [
+      rec,
+      ..._staffAttendance.where((r) => r.id != rec.id),
+    ];
+    notifyListeners();
+    try {
+      await _service.upsertStaffAttendance(rec);
+    } catch (_) {}
+  }
+
+  Future<void> saveStaffPayroll(PosStaffPayrollRecord rec) async {
+    _staffPayroll = [
+      rec,
+      ..._staffPayroll.where((r) => r.id != rec.id),
+    ];
+    notifyListeners();
+    try {
+      await _service.upsertStaffPayroll(rec);
+    } catch (_) {}
+  }
+
+  Future<void> saveStaffLeave(PosStaffLeaveRequest rec) async {
+    _staffLeaves = [
+      rec,
+      ..._staffLeaves.where((r) => r.id != rec.id),
+    ];
+    notifyListeners();
+    try {
+      await _service.upsertStaffLeave(rec);
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _tokenRefreshTimer?.cancel();
     _service.dispose();
     super.dispose();
   }

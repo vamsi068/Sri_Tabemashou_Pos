@@ -11,11 +11,13 @@ class PosOrdersPage extends StatefulWidget {
     required this.controller,
     required this.searchQuery,
     this.onNewOrder,
+    this.onOpenCustomer,
   });
 
   final PosController controller;
   final String searchQuery;
   final VoidCallback? onNewOrder;
+  final void Function(String customerName, String customerPhone)? onOpenCustomer;
 
   @override
   State<PosOrdersPage> createState() => _PosOrdersPageState();
@@ -593,29 +595,50 @@ class _PosOrdersPageState extends State<PosOrdersPage> {
             ],
           ),
           const SizedBox(height: 10),
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: PosColors.surfaceWarm,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: PosColors.borderLight),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('CUSTOMER DETAILS',
-                    style: PosText.body(9.5,
-                        color: PosColors.emerald,
-                        weight: FontWeight.w700,
-                        letterSpacing: 1.2)),
-                const SizedBox(height: 3),
-                Text('${order.customerName}  •  ${order.customerPhone}',
-                    style: PosText.body(12,
-                        color: PosColors.ink, weight: FontWeight.w600)),
-                if (order.notes.isNotEmpty)
-                  Text(order.notes,
-                      style: PosText.body(11, color: PosColors.body)),
-              ],
+          InkWell(
+            onTap: widget.onOpenCustomer == null
+                ? null
+                : () => widget.onOpenCustomer!(
+                      order.customerName,
+                      order.customerPhone,
+                    ),
+            borderRadius: BorderRadius.circular(10),
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: PosColors.surfaceWarm,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: PosColors.tealBorder),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('CUSTOMER DETAILS',
+                            style: PosText.body(9.5,
+                                color: PosColors.emerald,
+                                weight: FontWeight.w700,
+                                letterSpacing: 1.2)),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${order.customerName}  •  ${order.customerPhone}',
+                          style: PosText.body(12.5,
+                              color: PosColors.sidebarDeep,
+                              weight: FontWeight.w700),
+                        ),
+                        if (order.notes.isNotEmpty)
+                          Text(order.notes,
+                              style: PosText.body(11, color: PosColors.body)),
+                      ],
+                    ),
+                  ),
+                  if (widget.onOpenCustomer != null)
+                    const Icon(Icons.arrow_forward_ios_rounded,
+                        size: 13, color: PosColors.emerald),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 12),

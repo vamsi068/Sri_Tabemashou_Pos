@@ -428,7 +428,10 @@ CREATE POLICY "pos_staff_manage_food_orders"
 
 -- ----------------------------------------------------------------------------
 -- 2. GRANT SIGNED-IN POS STAFF FULL MENU & SETTINGS CONTROL
+--    (Any dish added in POS appears live on the Web Storefront;
+--     turning a dish OFF (`is_available = false`) hides it from Web Storefront!)
 -- ----------------------------------------------------------------------------
+ALTER TABLE public.menu_items ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.menu_items FROM anon, PUBLIC;
 GRANT SELECT ON TABLE public.menu_items TO anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.menu_items TO authenticated;
@@ -443,6 +446,19 @@ CREATE POLICY "pos_staff_manage_menu_items"
   ON public.menu_items FOR ALL TO authenticated
   USING (public.is_active_pos_user())
   WITH CHECK (public.is_active_pos_user());
+
+-- Enable Supabase Realtime on menu_items & food_orders so Web Storefront & POS sync instantly
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.menu_items;
+EXCEPTION WHEN duplicate_object OR undefined_object THEN NULL;
+END $$;
+
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.food_orders;
+EXCEPTION WHEN duplicate_object OR undefined_object THEN NULL;
+END $$;
 
 GRANT SELECT, UPDATE ON TABLE public.site_settings TO authenticated;
 DROP POLICY IF EXISTS "pos_staff_manage_site_settings" ON public.site_settings;
@@ -541,20 +557,7 @@ CREATE POLICY "pos_staff_manage_pos_tables"
   USING (public.is_active_pos_user())
   WITH CHECK (public.is_active_pos_user());
 
-INSERT INTO public.pos_tables (id, label, seats, zone, floor_name, status, sort_order) VALUES
-  ('T1',  '1',  2, 'Window',      'Ground Floor', 'Free', 1),
-  ('T2',  '2',  4, 'Main Hall',   'Ground Floor', 'Free', 2),
-  ('T3',  '3',  2, 'Patio',       'Ground Floor', 'Free', 3),
-  ('T4',  '4',  4, 'Window',      'Ground Floor', 'Free', 4),
-  ('T5',  '5',  6, 'Main Hall',   'Ground Floor', 'Free', 5),
-  ('T6',  '6',  2, 'Bar',         'Ground Floor', 'Free', 6),
-  ('T7',  '7',  4, 'Patio',       'Ground Floor', 'Free', 7),
-  ('T8',  '8',  2, 'Window',      'Ground Floor', 'Free', 8),
-  ('T9',  '9',  4, 'Window',      'Ground Floor', 'Free', 9),
-  ('T10', '10', 2, 'Patio',       'Ground Floor', 'Free', 10),
-  ('T11', '11', 6, 'Private',     'First Floor',  'Free', 11),
-  ('T12', '12', 2, 'Window',      'Ground Floor', 'Free', 12)
-ON CONFLICT (id) DO NOTHING;
+-- No demo tables seeded — Admin adds real tables cleanly from POS -> Tables.
 
 -- ----------------------------------------------------------------------------
 -- 4B. POS PRINTERS & DEVICES (`pos_printers`) — 100% Backend Managed
@@ -585,11 +588,7 @@ CREATE POLICY "pos_admin_manage_pos_printers"
   USING (public.is_pos_admin())
   WITH CHECK (public.is_pos_admin());
 
-INSERT INTO public.pos_printers (id, name, model, connection_info, station, is_online, sort_order) VALUES
-  ('PRN-01', 'Kitchen Printer 01', 'Epson TM-T88',  'IP 192.168.1.24', 'Hot Kitchen', TRUE,  1),
-  ('PRN-02', 'Receipt Printer',    'Star TSP143',   'USB • Counter 01','Counter',     TRUE,  2),
-  ('PRN-03', 'Label Printer',      'Bluetooth KOT', 'Not connected',   'Cold Bar',    FALSE, 3)
-ON CONFLICT (id) DO NOTHING;
+-- No demo printers seeded — local device printer auto-detects; Admin can add network printers in Settings.
 
 -- ----------------------------------------------------------------------------
 -- 5. POS INVENTORY (`pos_inventory`)
@@ -624,16 +623,7 @@ CREATE POLICY "pos_staff_manage_pos_inventory"
   USING (public.is_active_pos_user())
   WITH CHECK (public.is_active_pos_user());
 
-INSERT INTO public.pos_inventory (id, name, subtitle, category, supplier, sku, quantity, max_quantity, reorder_level, unit, unit_cost) VALUES
-  ('INV-01', 'Brioche Burger Buns',    'Fresh baked daily',          'Bakery',    'Local Artisan Bakery', 'BAK-001', 48, 80,  15, 'pcs',    18),
-  ('INV-02', 'Mozzarella Cheese',      'Wood-fired pizza blend',     'Dairy',     'Vijayawada Dairy Co.', 'DAI-004', 14, 30,  8,  'kg',    460),
-  ('INV-03', 'Chicken Breast & Thigh', 'Halal • Fresh chilled',      'Meat',      'FreshCut Poultry',     'MEA-008', 8,  30,  10, 'kg',    290),
-  ('INV-04', 'Hakka & Ramen Noodles',  'Fresh artisan wheat',        'Dry Goods', 'Umami Foods',          'DRY-014', 42, 60,  12, 'pack',   85),
-  ('INV-05', 'Long-Grain Basmati Rice','Aged • 25kg sacks',          'Dry Goods', 'Krishna Agro Mills',   'DRY-002', 95, 120, 25, 'kg',    110),
-  ('INV-06', 'Belgian Chocolate Fudge','For Thickshakes & Waffles',  'Dairy',     'ChocoCraft India',     'DAI-019', 4,  20,  6,  'kg',    720),
-  ('INV-07', 'Rose Syrup & Sabja',     'Royal Falooda base',         'Beverages', 'Coastal Beverages',    'BEV-010', 18, 30,  6,  'bottle',190),
-  ('INV-08', 'Fresh Mint & Lime',      'Mocktails & Mojitos',        'Produce',   'Gurunanak Greens',     'PRO-005', 0,  15,  4,  'kg',    140)
-ON CONFLICT (id) DO NOTHING;
+-- No demo inventory seeded — Admin adds real ingredients & supplies cleanly from POS -> Inventory.
 
 -- ----------------------------------------------------------------------------
 -- 5B. POS CUSTOMERS & LOYALTY (`pos_customers`) — 100% Backend Driven
@@ -1324,5 +1314,259 @@ $$;
 
 REVOKE ALL ON FUNCTION public.pos_admin_delete_staff(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.pos_admin_delete_staff(UUID) TO authenticated;
+
+-- ----------------------------------------------------------------------------
+-- 8. ADMIN DATA RESET WITH OPTIONAL UNDO BACKUP & ONE-CLICK RESTORE
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.pos_undo_backups (
+  id TEXT PRIMARY KEY DEFAULT 'latest',
+  snapshot JSONB NOT NULL,
+  record_count INT NOT NULL DEFAULT 0,
+  created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.pos_undo_backups ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.pos_undo_backups FROM anon, PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.pos_undo_backups TO authenticated;
+
+DROP POLICY IF EXISTS "pos_admin_manage_undo_backups" ON public.pos_undo_backups;
+CREATE POLICY "pos_admin_manage_undo_backups"
+  ON public.pos_undo_backups FOR ALL TO authenticated
+  USING (public.is_pos_admin())
+  WITH CHECK (public.is_pos_admin());
+
+-- Admin-only: Reset all operational POS data.
+-- If p_save_undo = TRUE, stores a full JSONB snapshot in pos_undo_backups first.
+-- If p_save_undo = FALSE, deletes any existing backup so data is permanently cleared.
+CREATE OR REPLACE FUNCTION public.pos_admin_reset_all_data(
+  p_save_undo BOOLEAN DEFAULT FALSE
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := (SELECT auth.uid());
+  v_snapshot JSONB;
+  v_count INT := 0;
+BEGIN
+  IF v_uid IS NULL OR NOT public.is_pos_admin() THEN
+    RAISE EXCEPTION 'Only Admin can reset POS data.' USING ERRCODE = '42501';
+  END IF;
+
+  IF COALESCE(p_save_undo, FALSE) IS TRUE THEN
+    SELECT
+      jsonb_build_object(
+        'menu_items', COALESCE((SELECT jsonb_agg(to_jsonb(t)) FROM public.menu_items t), '[]'::jsonb),
+        'food_orders', COALESCE((SELECT jsonb_agg(to_jsonb(t)) FROM public.food_orders t), '[]'::jsonb),
+        'pos_tables', COALESCE((SELECT jsonb_agg(to_jsonb(t)) FROM public.pos_tables t), '[]'::jsonb),
+        'pos_inventory', COALESCE((SELECT jsonb_agg(to_jsonb(t)) FROM public.pos_inventory t), '[]'::jsonb),
+        'pos_customers', COALESCE((SELECT jsonb_agg(to_jsonb(t)) FROM public.pos_customers t), '[]'::jsonb),
+        'pos_printers', COALESCE((SELECT jsonb_agg(to_jsonb(t)) FROM public.pos_printers t), '[]'::jsonb),
+        'pos_login_logs', COALESCE((SELECT jsonb_agg(to_jsonb(t)) FROM public.pos_login_logs t), '[]'::jsonb)
+      ),
+      (SELECT count(*) FROM public.menu_items)
+        + (SELECT count(*) FROM public.food_orders)
+        + (SELECT count(*) FROM public.pos_tables)
+        + (SELECT count(*) FROM public.pos_inventory)
+        + (SELECT count(*) FROM public.pos_customers)
+        + (SELECT count(*) FROM public.pos_printers)
+    INTO v_snapshot, v_count;
+
+    INSERT INTO public.pos_undo_backups (id, snapshot, record_count, created_by, created_at)
+    VALUES ('latest', v_snapshot, v_count, v_uid, now())
+    ON CONFLICT (id) DO UPDATE SET
+      snapshot = EXCLUDED.snapshot,
+      record_count = EXCLUDED.record_count,
+      created_by = EXCLUDED.created_by,
+      created_at = now();
+  ELSE
+    DELETE FROM public.pos_undo_backups WHERE id = 'latest';
+  END IF;
+
+  DELETE FROM public.food_orders;
+  DELETE FROM public.menu_items;
+  DELETE FROM public.pos_tables;
+  DELETE FROM public.pos_inventory;
+  DELETE FROM public.pos_customers;
+  DELETE FROM public.pos_printers;
+  DELETE FROM public.pos_login_logs;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relname = 'food_order_seq' AND c.relkind = 'S'
+  ) THEN
+    PERFORM setval('public.food_order_seq', 1000, true);
+  END IF;
+
+  RETURN jsonb_build_object(
+    'saved_undo', COALESCE(p_save_undo, FALSE),
+    'record_count', v_count
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.pos_admin_reset_all_data(BOOLEAN) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.pos_admin_reset_all_data(BOOLEAN) TO authenticated;
+
+-- Admin-only: Restore all operational data from the stored Undo backup
+CREATE OR REPLACE FUNCTION public.pos_admin_undo_reset()
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := (SELECT auth.uid());
+  v_backup public.pos_undo_backups%ROWTYPE;
+BEGIN
+  IF v_uid IS NULL OR NOT public.is_pos_admin() THEN
+    RAISE EXCEPTION 'Only Admin can undo a POS data reset.' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT * INTO v_backup FROM public.pos_undo_backups WHERE id = 'latest';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'No Undo backup is available to restore.' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF jsonb_typeof(v_backup.snapshot -> 'menu_items') = 'array' THEN
+    INSERT INTO public.menu_items
+    SELECT * FROM jsonb_populate_recordset(NULL::public.menu_items, v_backup.snapshot -> 'menu_items')
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+
+  IF jsonb_typeof(v_backup.snapshot -> 'pos_tables') = 'array' THEN
+    INSERT INTO public.pos_tables
+    SELECT * FROM jsonb_populate_recordset(NULL::public.pos_tables, v_backup.snapshot -> 'pos_tables')
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+
+  IF jsonb_typeof(v_backup.snapshot -> 'pos_inventory') = 'array' THEN
+    INSERT INTO public.pos_inventory
+    SELECT * FROM jsonb_populate_recordset(NULL::public.pos_inventory, v_backup.snapshot -> 'pos_inventory')
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+
+  IF jsonb_typeof(v_backup.snapshot -> 'pos_customers') = 'array' THEN
+    INSERT INTO public.pos_customers
+    SELECT * FROM jsonb_populate_recordset(NULL::public.pos_customers, v_backup.snapshot -> 'pos_customers')
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+
+  IF jsonb_typeof(v_backup.snapshot -> 'pos_printers') = 'array' THEN
+    INSERT INTO public.pos_printers
+    SELECT * FROM jsonb_populate_recordset(NULL::public.pos_printers, v_backup.snapshot -> 'pos_printers')
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+
+  IF jsonb_typeof(v_backup.snapshot -> 'food_orders') = 'array' THEN
+    INSERT INTO public.food_orders
+    SELECT * FROM jsonb_populate_recordset(NULL::public.food_orders, v_backup.snapshot -> 'food_orders')
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+
+  IF jsonb_typeof(v_backup.snapshot -> 'pos_login_logs') = 'array' THEN
+    INSERT INTO public.pos_login_logs
+    SELECT * FROM jsonb_populate_recordset(NULL::public.pos_login_logs, v_backup.snapshot -> 'pos_login_logs')
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+
+  DELETE FROM public.pos_undo_backups WHERE id = 'latest';
+
+  RETURN jsonb_build_object(
+    'restored', true,
+    'record_count', v_backup.record_count
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.pos_admin_undo_reset() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.pos_admin_undo_reset() TO authenticated;
+
+-- ----------------------------------------------------------------------------
+-- 9. STAFF ATTENDANCE, PAYROLL & LEAVE REQUESTS (LIVE HR MODULES)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.pos_staff_attendance (
+  id TEXT PRIMARY KEY,
+  staff_user_id UUID NOT NULL REFERENCES public.pos_staff(user_id) ON DELETE CASCADE,
+  attendance_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  check_in_label TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'On time' CHECK (status IN ('On time', 'Late', 'Absent', 'Upcoming')),
+  shift_name TEXT NOT NULL DEFAULT 'Shift A',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pos_staff_attendance_date
+  ON public.pos_staff_attendance (attendance_date, staff_user_id);
+
+ALTER TABLE public.pos_staff_attendance ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.pos_staff_attendance FROM anon, PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.pos_staff_attendance TO authenticated;
+
+DROP POLICY IF EXISTS "pos_users_select_attendance" ON public.pos_staff_attendance;
+CREATE POLICY "pos_users_select_attendance"
+  ON public.pos_staff_attendance FOR SELECT TO authenticated
+  USING (public.is_active_pos_user());
+
+DROP POLICY IF EXISTS "pos_admin_manage_attendance" ON public.pos_staff_attendance;
+CREATE POLICY "pos_admin_manage_attendance"
+  ON public.pos_staff_attendance FOR ALL TO authenticated
+  USING (public.is_pos_admin())
+  WITH CHECK (public.is_pos_admin());
+
+CREATE TABLE IF NOT EXISTS public.pos_staff_payroll (
+  id TEXT PRIMARY KEY,
+  staff_user_id UUID NOT NULL REFERENCES public.pos_staff(user_id) ON DELETE CASCADE,
+  month_key TEXT NOT NULL,
+  base_salary NUMERIC(10,2) NOT NULL DEFAULT 0,
+  advance_amount NUMERIC(10,2) NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Paid', 'Processing', 'Pending')),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pos_staff_payroll_month
+  ON public.pos_staff_payroll (month_key, staff_user_id);
+
+ALTER TABLE public.pos_staff_payroll ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.pos_staff_payroll FROM anon, PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.pos_staff_payroll TO authenticated;
+
+DROP POLICY IF EXISTS "pos_admin_manage_payroll" ON public.pos_staff_payroll;
+CREATE POLICY "pos_admin_manage_payroll"
+  ON public.pos_staff_payroll FOR ALL TO authenticated
+  USING (public.is_pos_admin())
+  WITH CHECK (public.is_pos_admin());
+
+CREATE TABLE IF NOT EXISTS public.pos_staff_leaves (
+  id TEXT PRIMARY KEY,
+  staff_user_id UUID NOT NULL REFERENCES public.pos_staff(user_id) ON DELETE CASCADE,
+  staff_name TEXT NOT NULL DEFAULT '',
+  staff_role TEXT NOT NULL DEFAULT '',
+  date_range_label TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending', 'Approved', 'Rejected')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pos_staff_leaves_status
+  ON public.pos_staff_leaves (status, created_at DESC);
+
+ALTER TABLE public.pos_staff_leaves ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.pos_staff_leaves FROM anon, PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.pos_staff_leaves TO authenticated;
+
+DROP POLICY IF EXISTS "pos_users_select_leaves" ON public.pos_staff_leaves;
+CREATE POLICY "pos_users_select_leaves"
+  ON public.pos_staff_leaves FOR SELECT TO authenticated
+  USING (public.is_active_pos_user());
+
+DROP POLICY IF EXISTS "pos_admin_manage_leaves" ON public.pos_staff_leaves;
+CREATE POLICY "pos_admin_manage_leaves"
+  ON public.pos_staff_leaves FOR ALL TO authenticated
+  USING (public.is_pos_admin())
+  WITH CHECK (public.is_pos_admin());
 
 NOTIFY pgrst, 'reload schema';

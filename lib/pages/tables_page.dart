@@ -768,7 +768,7 @@ class _PosTablesPageState extends State<PosTablesPage> {
             }).toList(),
           ),
           const SizedBox(height: 12),
-          Text('Server (from Supabase Staff)',
+          Text('Assign Server',
               style: PosText.body(12,
                   color: PosColors.ink, weight: FontWeight.w700)),
           const SizedBox(height: 6),

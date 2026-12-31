@@ -47,15 +47,15 @@ abstract final class PosText {
   static TextStyle display(
     double size, {
     Color color = PosColors.ink,
-    FontWeight weight = FontWeight.w700,
-    double height = 1.15,
+    FontWeight weight = FontWeight.w600,
+    double height = 1.18,
   }) =>
-      GoogleFonts.playfairDisplay(
+      GoogleFonts.lora(
         fontSize: size,
         fontWeight: weight,
         color: color,
         height: height,
-        letterSpacing: size >= 24 ? -0.3 : -0.1,
+        letterSpacing: size >= 24 ? -0.35 : -0.15,
       );
 
   static TextStyle body(
@@ -65,7 +65,7 @@ abstract final class PosText {
     double height = 1.4,
     double? letterSpacing,
   }) =>
-      GoogleFonts.inter(
+      GoogleFonts.plusJakartaSans(
         fontSize: size,
         fontWeight: weight,
         color: color,

@@ -189,18 +189,37 @@ Future<PosPrintResult> printBillsImpl(
   }
 
   // 2. Local Device Default Printer (e.g., Windows POS-80 thermal driver):
-  // Single-press combined continuous roll job with clean `@page { margin: 0; }` (NO page-break-after!):
-  // Prints 1st KOT, then a clean tear/cut separator, then 2nd Customer Bill in ONE single press
-  // with ZERO 3.2-meter blank paper waste!
-  final html = _buildThermalHtml(
-    bill,
-    includeKot: includeKot,
-    includeCustomerBill: includeCustomerBill,
-  );
-  await _printSingleSheetViaIframe(html);
+  // Print 1st KOT (separate sheet -> auto-cut) and then 2nd Customer Bill (separate sheet -> auto-cut)
+  // with NO tear-here mark and NO blank roll waste!
+  // (With Chrome --kiosk-printing or paired USB ESC/POS, both separate cut bills print silently in 1 click.)
+  if (includeKot) {
+    final kotHtml = _buildThermalHtml(
+      bill,
+      includeKot: true,
+      includeCustomerBill: false,
+    );
+    await _printSingleSheetViaIframe(kotHtml);
+  }
+
+  if (includeCustomerBill) {
+    if (includeKot) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    for (var copy = 0; copy < bill.copies.clamp(1, 3); copy++) {
+      if (copy > 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      }
+      final custHtml = _buildThermalHtml(
+        bill,
+        includeKot: false,
+        includeCustomerBill: true,
+      );
+      await _printSingleSheetViaIframe(custHtml);
+    }
+  }
 
   final desc = includeKot && includeCustomerBill
-      ? 'KOT + Customer Bill (1st KOT, then Customer Bill)'
+      ? '2 separate auto-cut bills (1. KOT, 2. Customer Bill)'
       : (includeKot ? 'Kitchen Order Ticket (KOT)' : 'Customer Bill Copy');
   return PosPrintResult(
     success: true,
@@ -413,16 +432,6 @@ String _buildThermalHtml(
       margin: 0;
       padding: 2mm 1.5mm 3mm;
     }
-    .cut-divider {
-      margin: 5mm 0 4mm;
-      padding: 2.5mm 0;
-      border-top: 1px dashed #000000;
-      border-bottom: 1px dashed #000000;
-      text-align: center;
-      font-size: 9.5px;
-      font-weight: 400;
-      letter-spacing: 1px;
-    }
     .center { text-align: center; }
     .semi { font-weight: 600; }
     .brand-title {
@@ -550,10 +559,6 @@ String _buildThermalHtml(
     buf.writeln(
         '<div class="center" style="font-size:10px;font-weight:400;">*** BILL 1 OF 2 — KITCHEN COPY ***</div>');
     buf.writeln('</section>');
-
-    if (includeCustomerBill) {
-      buf.writeln('<div class="cut-divider">✂ - - - - TEAR HERE - - - - ✂</div>');
-    }
   }
 
   // BILL 2: CUSTOMER BILL COPY (No logo, clean Cafe Ice Magic layout & lighter crisp font!)

@@ -374,12 +374,10 @@ class _PosBillingPageState extends State<PosBillingPage> {
 
   Widget _buildCurrentBillCard(PosController c, {required bool fixedDesktop}) {
     final lines = c.billLines;
-    final tableLabels = c.tables.isNotEmpty
-        ? c.tables.map((t) => t.label).toList()
-        : const ['1', '2', '3', '4'];
+    final tableLabels = c.tables.map((t) => t.label).toList();
     final activeTable = tableLabels.contains(c.selectedTableLabel)
         ? c.selectedTableLabel
-        : tableLabels.first;
+        : (tableLabels.isNotEmpty ? tableLabels.first : '');
 
     final itemsListWidget = lines.isEmpty
         ? Center(
@@ -551,21 +549,34 @@ class _PosBillingPageState extends State<PosBillingPage> {
             Row(
               children: [
                 Expanded(
-                  child: DropdownButtonFormField<String>(
-                    key: ValueKey('btbl_$activeTable'),
-                    initialValue: activeTable,
-                    isExpanded: true,
-                    decoration: _deco('Table'),
-                    items: tableLabels
-                        .map((t) => DropdownMenuItem(
-                            value: t,
-                            child: Text(
-                                t.toUpperCase().startsWith('T') ? t : 'T$t')))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) c.setTableLabel(v);
-                    },
-                  ),
+                  child: tableLabels.isEmpty
+                      ? Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: PosColors.surfaceWarm,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: PosColors.border),
+                          ),
+                          child: Text('No tables yet',
+                              style: PosText.body(11.5, color: PosColors.muted)),
+                        )
+                      : DropdownButtonFormField<String>(
+                          key: ValueKey('btbl_$activeTable'),
+                          initialValue: activeTable,
+                          isExpanded: true,
+                          decoration: _deco('Table'),
+                          items: tableLabels
+                              .map((t) => DropdownMenuItem(
+                                  value: t,
+                                  child: Text(t.toUpperCase().startsWith('T')
+                                      ? t
+                                      : 'T$t')))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) c.setTableLabel(v);
+                          },
+                        ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -736,9 +747,9 @@ class _PosBillingPageState extends State<PosBillingPage> {
                         strokeWidth: 2, color: Colors.white),
                   )
                 : Text(
-                    'Pay ₹${c.billGrandTotal.toStringAsFixed(2)}  •  Print KOT + Bill →',
+                    'Pay ₹${c.billGrandTotal.toStringAsFixed(2)}',
                     style: const TextStyle(
-                        fontSize: 12.5, fontWeight: FontWeight.w700),
+                        fontSize: 13.5, fontWeight: FontWeight.w700),
                   ),
           ),
           const SizedBox(height: 7),
